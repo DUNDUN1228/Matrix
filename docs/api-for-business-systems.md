@@ -615,7 +615,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 | `id` | string | 消息 id |
 | `role` | string | `user` |
 | `text` | string | 正文 |
-| `mentions` | string[] | 实际交给了哪些 Agent；`[]` = 没人接 |
+| `mentions` | string[] | 实际交给了哪些 Agent。`[]` 而且 `answers` 是 `null` = 没人接；`answers` 不为 `null` 时这条是在回答提问，提问的 Agent 会接着做完再回答（群聊里不 @ 地回答提问时 `mentions` 也是 `[]`） |
 | `attachments` | 附件说明[] | |
 | `ts` | number | 时间 |
 | `answers` | string? | 这条消息是在回答哪个提问；`null` = 普通消息 |
@@ -647,7 +647,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H "Content-
 curl -N "$MATRIX/api/events?conversation=conv-fdfe42ba&since=1042&until=idle" $AUTH
 ```
 
-`mentions` 是 `[]`（没人接）时不会有回答，也就等不到 `idle`，不要去等。
+`mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接，不会有回答，也就等不到 `idle`，不要去等。`answers` 不为 `null` 时是在回答提问，回答照常会来。
 同一个 Agent 还在回答上一条时再发，新消息排在后面接着答，不会丢。
 
 #### `GET /api/conversations/{conv_id}`：会话详情（含全部消息）

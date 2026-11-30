@@ -116,7 +116,7 @@ AUTH='-H X-Matrix-Key:'"$KEY"' -H X-Matrix-User:8f3a2c01 -H X-Matrix-User-Email:
 | `text` | string | 正文（Markdown） |
 | `user_id` | string? | `user`：谁发的 |
 | `agent_id` | string? | `agent` / `system`：哪个 Agent |
-| `mentions` | string[] | `user`：这条消息实际交给了哪些 Agent；`[]` = 没人接 |
+| `mentions` | string[] | `user`：这条消息实际交给了哪些 Agent；`[]` 而且 `answers` 是 `null` = 没人接 |
 | `attachments` | 附件说明[] | 带的文件：人传的，或 Agent 用 `send_file` 发回来的 |
 | `steps` | 过程条目[] | `agent`：这一轮的过程（见 2.5）；看不到过程时是 `[]` |
 | `wake` | string[] | `agent`：唤醒这一轮的原因，如 `合同审核 交付了 task-…`；看不到过程时是 `[]` |
@@ -327,7 +327,7 @@ sequenceDiagram
     Note over M,B: until=idle：推完这条服务端关流
 ```
 
-- 返回的 `mentions` 是 `[]` 时没人接（没 @ 且会话没有默认回答成员），不会有回答，不要等。
+- 返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接（没 @ 且会话没有默认回答成员），不会有回答，不要等。`answers` 不为 `null` 时这条是在回答 Agent 的提问，它会接着做完再回答。
 - 哪些回答是对这条消息的：`role == "agent"` 且 `reply_to` 里有发消息返回的 `id`。一个会话里同时有几个问题在等时也对得上。
 - Agent 还在答上一条时再发，新消息排在后面，这一轮做完接着答，不会丢。
 - 不想维持长连接：每隔一两秒 `GET /api/conversations/{conv_id}`，直到 `status` 回到 `idle`。
@@ -657,7 +657,7 @@ curl -X DELETE $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 | `id` | string | 消息 id |
 | `role` | string | `user` |
 | `text` | string | 正文 |
-| `mentions` | string[] | 实际交给了哪些 Agent；`[]` = 没人接 |
+| `mentions` | string[] | 实际交给了哪些 Agent；`[]` 而且 `answers` 是 `null` = 没人接（群聊里不 @ 地回答提问时 `mentions` 也是 `[]`，但回答照常会来） |
 | `attachments` | 附件说明[] | |
 | `ts` | number | 时间 |
 | `answers` | string? | 这条消息是在回答哪个提问（有提问在等这个用户时）；`null` = 普通消息 |
@@ -873,5 +873,5 @@ data: {"seq": 1069, "type": "conversation.updated", "ts": 1795678011.3, "data": 
 注意：
 - 不带 `since` 会从头补发（按会话过滤也一样，补的是这个会话的历史）。
 - `conversation.updated` 里的会话对象是推送那一刻的样子（补发的旧事件也是）；判断做完靠 `until=idle` 关流。
-- 发消息返回的 `mentions` 是 `[]` 时没人接，等不到 `idle`。
+- 发消息返回的 `mentions` 是 `[]` **而且** `answers` 是 `null` 时没人接，等不到 `idle`。
 - 服务重启后序号从头计：手里的比服务端当前的还大时会从头补发，以会话详情的 `seq` 对齐。

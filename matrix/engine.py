@@ -5586,7 +5586,7 @@ class Network:
         joint = bool(project and project.shared)
         transcript = format_transcript(fresh, agent.id, self._name, self._email if joint else None)
         notices, wake = self._render_inbox(items, ctx)
-        self._reply_target(ctx, seat, items)
+        self._reply_target(ctx, seat, items, conv)
         self._flow_narrow(ctx, agent, seat)
         if home:
             notices = "\n\n".join(filter(None, [format_now(), notices, TAINT_NOTE if ctx.tainted else ""]))
@@ -5623,7 +5623,7 @@ class Network:
                 if home:
                     seat.joint_seen = joint_key
             self._auto_accept(ctx)
-            self._goal_track(seat, res.tool_calls)
+            self._goal_track(seat, res.tool_calls, ctx.reply_to)
             if self._goal_continue(seat) == "limit":  # 续到上限还没完成：停下，告诉所有者
                 self._append(conv, Message(id=new_id("msg"), role="event", agent_id=agent.id,
                                            text=format_goal_limit(agent.name, seat.goal), audience=owner_only))
@@ -5669,22 +5669,29 @@ class Network:
                                        text=f"（{agent.name} 这一轮没有正常结束，中断前发出的文件在这里）",
                                        attachments=list(ctx.sent), private_to=owner_only, reply_to=list(ctx.reply_to)))
 
-    # 席位一轮里会沿用上一轮回答对象的唤醒：委托交回 / 失败另按委托记的来源，其余是同一件事的接续
-    _CONTINUES = ("retry", "note", "rewrite", "goal")
+    # 席位一轮里沿用上一轮回答对象的唤醒：同一件事的接续（续接、延后的笔记、重写）
+    _CONTINUES = ("retry", "note", "rewrite")
 
-    def _reply_target(self, ctx: ExecContext, seat: Seat, items: list[dict[str, Any]]) -> None:
-        """这一轮在回答哪些人的消息（Message.reply_to）：这一轮 @ 它的消息；委托交回 / 失败的那些委托记着的来源；
-        都没有、又是同一件事的接续（续接、延后的笔记、重写、长期目标）时沿用上一轮的。定时、插件叫来看的轮次为空。"""
+    def _reply_target(self, ctx: ExecContext, seat: Seat, items: list[dict[str, Any]],
+                      conv: Conversation) -> None:
+        """这一轮在回答哪些人的消息（Message.reply_to）：这一轮交给它的消息（@ 它的、插件 route 分派或叫它来看的人的消息）；
+        委托交回 / 失败的那些委托记着的来源；长期目标续跑用建目标那一轮记下的；都没有、又是同一件事的接续时沿用上一轮的。
+        定时的轮次为空。上一轮的回答对象每一轮都重记（为空也记），定时之后的续接不会沿用更早的问题。"""
         with self._lock:
             out = list(ctx.addressed)
+            msgs = {m.id: m for m in conv.messages}
             for it in items:
                 if it["kind"] in ("delivered", "failed") and (t := self.store.tasks.get(it.get("task_id", ""))) is not None:
                     out += t.reply_to
+                elif it["kind"] == "route" and (src := msgs.get(it.get("message_id", ""))) is not None \
+                        and src.role == "user":
+                    out.append(src.id)
+                elif it["kind"] == "goal" and seat.goal.get("id") == it.get("goal_id"):
+                    out += list(seat.goal.get("reply_to") or [])
             if not out and any(it["kind"] in self._CONTINUES for it in items):
                 out = list(seat.reply_to)
             ctx.reply_to = _dedup(out)
-            if ctx.reply_to:
-                seat.reply_to = list(ctx.reply_to)
+            seat.reply_to = list(ctx.reply_to)
 
     def _ctx_reply_to(self, ctx: ExecContext) -> list[str]:
         """从这个上下文发起的委托记的来源：席位是这一轮的回答对象，委托里沿用上级委托的（只读一次字典，不必持锁）。"""
@@ -7253,7 +7260,8 @@ class Network:
     # 网络从 create_goal / update_goal / get_goal 的结果跟踪目标状态：还是 active 就在同一会话里排下一轮，
     # 直到模型标记 complete / blocked（或人让它 pause），或者到轮数上限（research: deepseek-harness#headless-tools）。
     # 每一轮都是普通的一轮：席位的回复照常发出、委托里只记进展；人随时可以停止或插话，失败、被停止就不再续。
-    def _goal_track(self, holder: Seat | Task, tool_calls: list[dict[str, Any]]) -> None:
+    def _goal_track(self, holder: Seat | Task, tool_calls: list[dict[str, Any]], reply_to: list[str] | None = None) -> None:
+        """记下这一轮建的 / 更新的长期目标。reply_to：席位上建目标那一轮的回答对象，续跑的轮次据此带上 Message.reply_to。"""
         latest: dict[str, Any] | None = None
         for c in tool_calls:
             if str(c.get("tool") or "") in GOAL_TOOLS and c.get("status") != "failed":
@@ -7264,8 +7272,10 @@ class Network:
             return
         with self._lock:
             old = holder.goal
+            same = old.get("id") == latest.get("id") if latest else False
             holder.goal = {} if not latest else \
-                {**latest, "rounds": old.get("rounds", 0) if old.get("id") == latest["id"] else 0}
+                {**latest, "rounds": old.get("rounds", 0) if same else 0,
+                 "reply_to": list(old.get("reply_to") or []) if same else list(reply_to or [])}
             self.store.save()
 
     def _goal_continue(self, holder: Seat | Task) -> str:
@@ -10324,7 +10334,9 @@ class Network:
             t = self.visible_task(task_id, actor)
             a = self.store.agents.get(t.delegatee_id or "")
             stoppable = task_id in self._stops and a is not None and (actor is None or a.owner_id in (None, actor))
-            return {**t.to_dict(full=True), "live": list(self._live.get(task_id, [])), "stoppable": stoppable}
+            d = t.to_dict(full=True)
+            d.pop("reply_to", None)  # 发起它的对话里的消息 id：项目会话只属于开它的人，执行方的所有者不该看到（不变量 18）
+            return {**d, "live": list(self._live.get(task_id, [])), "stoppable": stoppable}
 
     def knowledge_item(self, key: str, actor: str | None = None) -> KnowledgeItem:
         with self._lock:

@@ -566,8 +566,8 @@ class Task:
         d = asdict(self)
         d["status"] = self.status.value
         d["summary"] = (self.result or {}).get("summary")
-        if not full:
-            for k in ("result", "evidence", "prompt", "inbox"):
+        if not full:  # 对外的摘要（事件、列表）：reply_to 是发起它的对话里的消息 id，只用于网络自己（不变量 18）
+            for k in ("result", "evidence", "prompt", "inbox", "reply_to"):
                 d.pop(k)
         return d
 
