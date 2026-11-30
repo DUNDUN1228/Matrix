@@ -43,7 +43,7 @@ CHARTER 讲"我们要往哪走"。需要判断某个改动是否该做时，以 
 | --- | --- |
 | 模型字段、状态结构、权限词表 | [docs/reference/domain.md](docs/reference/domain.md) |
 | 群聊、项目会话、私聊、@ 唤醒、成员变动、共享项目与可见性、附件与 Agent 发文件（`send_file`） | [docs/reference/conversations.md](docs/reference/conversations.md) |
-| 委托、收件箱、失败与续接、看板与用户任务、运行中提问（`ask_user_question`）、长期目标续跑与后台任务 | [docs/reference/execution.md](docs/reference/execution.md) |
+| 委托、收件箱、失败与续接、看板与用户任务、运行中提问（`ask_user_question`）、长期目标续跑与后台任务 | [docs/reference/execution.md](docs/reference/execution.md)；看板、用户任务与委托的接口（任务全览：委托树、各 Agent 的进展与工具调用）见 [docs/task-tracking-api.md](docs/task-tracking-api.md) |
 | 项目档案与档案工具、资料的目录层级、资料与技能的可见范围 | [docs/reference/archive.md](docs/reference/archive.md) |
 | 外部平台 Agent：平台目录、驱动、远程运行时、`/mcp/remote`（密钥 + 会话 id、先等再绑）、调用方授权透传 | [docs/remote-agents.md](docs/remote-agents.md)；接公司内部平台（确认清单、目录、写驱动、本地测、验收）见 [docs/remote-agent-authoring.md](docs/remote-agent-authoring.md)，样板 `examples/remote-agent/`（改了驱动接口要同步改这两处），不变量 28 |
 | 公共 Agent：维护组、管理员批准、服务面与维护面、调用方（`principal`）、用量 | [docs/public-agents.md](docs/public-agents.md)（第 10 节是第一版的实现说明），不变量 27 |

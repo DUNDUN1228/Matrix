@@ -86,3 +86,26 @@ def test_every_event_type_is_documented():
     ref = text[text.index("#### 事件参考"):]
     missing = sorted(t for t in types if f"`{t}`" not in ref)
     assert not missing, f"这些事件没写进事件参考：{missing}"
+
+
+TASK_DOC = DOC.parent / "task-tracking-api.md"
+
+
+def test_task_tracking_doc_endpoints_exist(tmp_path: Path):
+    """任务全览文档（docs/task-tracking-api.md）标题里写的接口都在；要请求体的接口字段都写了。"""
+    app = server.create_app(Network(ScriptedRuntime(lambda call: "ok"), tmp_path, seed=False))
+    routes = {(m, r.path.replace(":path}", "}")) for r in app.routes for m in getattr(r, "methods", None) or ()}
+    text = TASK_DOC.read_text(encoding="utf-8")
+    heads = [h for line in text.splitlines() if line.startswith("#")
+             for h in re.findall(r"`(GET|POST|PATCH|PUT|DELETE) (/api/[^`]+)`", line)]
+    assert len(heads) >= 10
+    missing = [f"{m} {p}" for m, p in heads if (m, p) not in routes]
+    assert not missing, f"文档里写了、代码里没有的接口：{missing}"
+    sections = {m.group(1): m.group(2) for m in re.finditer(r"^#{3,4} [^`\n]*`([A-Z]+ /api/[^`]+)`(.*?)(?=^#{2,4} |\Z)",
+                                                             text, re.M | re.S)}
+    cases = {"POST /api/requests/{request_id}/review": server.ReviewIn,
+             "PUT /api/requests/{request_id}/project": server.AssignIn,
+             "POST /api/tasks/{task_id}/retry": server.NoteIn}
+    for head, model in cases.items():
+        missing = [f for f in model.model_fields if f"`{f}`" not in sections[head]]
+        assert not missing, f"{head} 的文档没写这些请求字段：{missing}"
