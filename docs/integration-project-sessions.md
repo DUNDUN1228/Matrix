@@ -156,6 +156,7 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27,
 - **发一条、等它做完**：发消息的返回里有 `seq`，用它连
   `GET /api/events?conversation=<conv_id>&since=<seq>&until=idle`，这一轮（连同委托）做完服务端就关流；
   发消息到连上之间到的事件也会补上。返回的 `mentions` 是 `[]`（没人接）时不要等。
+- 对得上问题的回答：`message.role == "agent"` 且 `message.reply_to` 里有发消息返回的 `id`（委托回来的汇总也带着）。
 - 会话里 Agent 的每一步（`run.progress`：工具名与输入摘要、中途的话）也在流里，可以拿来显示“正在做什么”。
 - `message.added` 且 `message.role == "agent"`：Agent 的回答（一轮结束时整条到，不是逐字流式）。
 - `conversation.updated`：`conversation.status` 是 `thinking`（在回答）/ `waiting`（在等它委托出去的工作）/ `idle`（这一轮结束）。

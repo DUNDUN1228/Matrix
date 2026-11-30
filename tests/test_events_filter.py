@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from matrix.engine import Network
-from matrix.runtime import ScriptedRuntime
+from matrix.runtime import ScriptCall, ScriptedRuntime
 from tests.test_joint import _cross_handler
 from tests.test_users import client, joint, users
 
@@ -131,3 +131,64 @@ def test_status_at(tmp_path: Path):
     assert net.status_at(chat.id, 5, "idle") == "idle"                 # 第一次变成 thinking：之前空闲
     net._status_log[chat.id] = [(40, "idle")]
     assert net.status_at(chat.id, 35, "idle") == "thinking"            # 第一次变成 idle：之前在忙（更早的已不在记录里）
+
+
+def test_reply_to_links_answers_to_the_question(tmp_path: Path):
+    """回答消息的 reply_to：这一轮 @ 它的消息；委托交回后汇总的那一轮沿用发起委托那一轮的；
+    两个问题排队时各自对得上；发消息的返回带 answers。"""
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    c = client(net, "bob@x.io")
+    conv = c.post(f"/api/projects/{g.id}/sessions", json={"agent": a.id}).json()
+    sent = c.post(f"/api/conversations/{conv['id']}/messages", json={"text": "研究一下"}).json()
+    assert sent["answers"] is None and sent["mentions"] == [a.id]
+    evs = _events(c, conversation=conv["id"], since=sent["seq"], until="idle")
+    replies = [e["data"]["message"] for e in evs if e["type"] == "message.added" and e["data"]["message"]["role"] == "agent"]
+    assert [m["text"] for m in replies] == ["已委托 B", "A 汇总完成"]
+    assert all(m["reply_to"] == [sent["id"]] for m in replies)          # 委托回来的那条也对得上
+    t = next(x for x in net.store.tasks.values() if x.conversation_id == conv["id"])
+    assert t.reply_to == [sent["id"]]
+
+    second = c.post(f"/api/conversations/{conv['id']}/messages", json={"text": "再研究一下"}).json()
+    evs = _events(c, conversation=conv["id"], since=second["seq"], until="idle")
+    replies = [e["data"]["message"] for e in evs if e["type"] == "message.added" and e["data"]["message"]["role"] == "agent"]
+    assert replies and all(m["reply_to"] == [second["id"]] for m in replies)
+    user_msgs = [e for e in evs if e["type"] == "message.added" and e["data"]["message"]["role"] == "user"]
+    assert all(e["data"]["message"]["reply_to"] == [] for e in user_msgs)
+
+
+def test_reply_to_for_queued_messages_and_resume(tmp_path: Path):
+    """两条消息在一轮里一起回答时 reply_to 两条都列；续接的那一轮沿用上一轮的。"""
+    from matrix.engine import new_id, seat_id
+    from matrix.models import Message
+    calls = {"n": 0}
+
+    def handler(call: ScriptCall) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            call.fail("RUNTIME_ERROR: boom")
+        return "答好了"
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    g = net.create_project("P", "", [a.id], actor=alice)
+    conv = net.create_session(g.id, actor=alice, agent=a.id)
+    m1 = net.send_message(conv.id, "第一个问题", background=False, actor=alice)  # 这一轮失败
+    fail = next(m for m in conv.messages if m.role == "system")
+    assert fail.reply_to == [m1.id]
+    net.resume_conversation(conv.id, a.id, actor=alice)
+    net.wait_idle(conv.id)
+    reply = next(m for m in reversed(conv.messages) if m.role == "agent")
+    assert reply.text == "答好了" and reply.reply_to == [m1.id]         # 续接那一轮没有新的 @，沿用
+
+    seat = conv.seats[a.id]
+    with net._lock:                                                    # 两条一起排着：一轮里一起答
+        for text in ("问题二", "问题三"):
+            msg = Message(id=new_id("msg"), role="user", text=text, user_id=alice, mentions=[a.id])
+            conv.messages = [*conv.messages, msg]
+            seat.inbox.append({"kind": "mention", "message_id": msg.id, "cascade": msg.id})
+    q2, q3 = conv.messages[-2].id, conv.messages[-1].id
+    net._kick("seat", seat_id(conv.id, a.id))
+    net.wait_idle(conv.id)
+    last = next(m for m in reversed(conv.messages) if m.role == "agent")
+    assert last.reply_to == [q2, q3]

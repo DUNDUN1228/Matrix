@@ -394,6 +394,8 @@ class Message:
     via: str | None = None               # user：经哪个插件发的（插件页面经确认发出，或插件的触发代表启用它的人发出）、哪个助理起草的
     draft_id: str | None = None          # event：助理对话里起草的一条消息（前端渲染成确认卡）
     held_id: str | None = None           # event：一条等所有者确认的输出（所有者看到确认卡，别人只看到“等确认”）
+    reply_to: list[str] = field(default_factory=list)  # agent / system：这一轮在回答哪些人的消息（消息 id）；
+                                         # 委托交回后汇总的那一轮沿用发起委托那一轮的；定时、插件叫来看的轮次为空
     process_private: bool = False        # agent：steps / wake 只给 private_to，不按对话放开（所有者确认后才发出的回复：
                                          # 确认卡上只有正文，这一轮读过越界的来源，过程里可能带着它）
     claimed_by: str | None = None        # user：被插件的 route 分派给哪个成员认领（Agent id），每条只能认领一次
@@ -439,6 +441,8 @@ class Seat:
     joint_seen: str = ""                 # 助理对话：已经送达过的共享项目总览的指纹（送了新的，这一轮就不能用连接器）
     # 这个模型会话读过的别处来源（场合，matrix/flow.py）：会话续接时一直有效，换新会话才清空（不变量 22）
     session_sources: list[str] = field(default_factory=list)
+    # 最近一轮在回答哪些人的消息（Message.reply_to）：委托交回、续接、长期目标续跑的那一轮没有新的 @，沿用它
+    reply_to: list[str] = field(default_factory=list)
     # 公共 Agent 的席位：服务过的调用方（群聊里 @ 过它的人；私聊就是对话的主人）。过程、续接、终止、工作目录只给他们
     callers: list[str] = field(default_factory=list)
     # dsh 的长期目标（create_goal）：网络跟踪它的状态，active 时在同一会话里一轮接一轮地唤醒（research: deepseek-harness#headless-tools）。
@@ -544,6 +548,8 @@ class Task:
     # 这个委托为谁做（委托方那一轮的调用方，docs/public-agents.md）：执行者是公共 Agent 时，它用这个人的授权、
     # 过程与提问给这个人，不给维护人
     caller_id: str | None = None
+    # 发起这个委托的那一轮在回答哪些人的消息：交付送回、委托方汇总的那一轮据此带上 Message.reply_to
+    reply_to: list[str] = field(default_factory=list)
     archive_seen: int = -1               # 已经送达过的项目档案版本
     abilities_seen: str = ""             # 同 Seat.abilities_seen
     hooks_seen: str = ""                 # 同 Seat.hooks_seen

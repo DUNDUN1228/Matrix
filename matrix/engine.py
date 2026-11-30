@@ -111,6 +111,7 @@ class ExecContext:
     wake: list[str] = field(default_factory=list)     # 这一轮送达的交付（本轮结束仍未处理即视为接受）
     wake_rev: dict[str, int] = field(default_factory=dict)  # 送达时是第几版（退回次数）：只自动接受委托方看到的那一版
     addressed: list[str] = field(default_factory=list)  # 席位：这一轮送达的、@ 它的人的消息（open_request 的来源）
+    reply_to: list[str] = field(default_factory=list)   # 席位：这一轮在回答哪些人的消息（Message.reply_to）
     session: bool = False           # 项目会话里的助理：有读项目现状的工具
     home: bool = False              # 助理对话（人和自己助理的私聊）：读主人参与的任一项目、起草、定时
     tainted: bool = False           # 助理对话这一轮读到了联合项目里合作方写的内容：不能再调用连接器（不变量 21）
@@ -5585,6 +5586,7 @@ class Network:
         joint = bool(project and project.shared)
         transcript = format_transcript(fresh, agent.id, self._name, self._email if joint else None)
         notices, wake = self._render_inbox(items, ctx)
+        self._reply_target(ctx, seat, items)
         self._flow_narrow(ctx, agent, seat)
         if home:
             notices = "\n\n".join(filter(None, [format_now(), notices, TAINT_NOTE if ctx.tainted else ""]))
@@ -5637,12 +5639,14 @@ class Network:
                 over = self._over(ctx, agent, audience)
             if over:  # 用到了别处的资料、这里有当时不在场的人：先给所有者确认（不变量 22）
                 h = self._hold("reply", ctx, agent, text, over, audience,
-                               {"task_ids": ctx.created, "steps": steps, "wake": wake, "attachments": files})
+                               {"task_ids": ctx.created, "steps": steps, "wake": wake, "attachments": files,
+                                "reply_to": list(ctx.reply_to)})
                 self._append(conv, Message(id=new_id("msg"), role="event", agent_id=agent.id,
-                                           text=f"{agent.name} 的回复要先给它的所有者确认", held_id=h.id))
+                                           text=f"{agent.name} 的回复要先给它的所有者确认", held_id=h.id,
+                                           reply_to=list(ctx.reply_to)))
                 return
             reply = Message(id=new_id("msg"), role="agent", agent_id=agent.id, text=text, task_ids=ctx.created,
-                            steps=steps, wake=wake, private_to=owner_only, attachments=files)
+                            steps=steps, wake=wake, private_to=owner_only, attachments=files, reply_to=list(ctx.reply_to))
             self._append(conv, reply)
             cascade = self._seat_cascade.get(sid)
             if conv.kind == "project" and cascade in self._cascades:  # 回复也交给 route，沿用这一串的预算与链
@@ -5659,11 +5663,35 @@ class Network:
                               self._name)
         self._append(conv, Message(id=new_id("msg"), role="system", agent_id=agent.id, text=text,
                                    task_ids=ctx.created, steps=steps, wake=wake, audience=owner_only,
-                                   private_to=owner_only))
+                                   private_to=owner_only, reply_to=list(ctx.reply_to)))
         if ctx.sent:  # 中断前已经发出的文件不丢：单独一条带上（发的时候已经按信息流检查过）
             self._append(conv, Message(id=new_id("msg"), role="agent", agent_id=agent.id,
                                        text=f"（{agent.name} 这一轮没有正常结束，中断前发出的文件在这里）",
-                                       attachments=list(ctx.sent), private_to=owner_only))
+                                       attachments=list(ctx.sent), private_to=owner_only, reply_to=list(ctx.reply_to)))
+
+    # 席位一轮里会沿用上一轮回答对象的唤醒：委托交回 / 失败另按委托记的来源，其余是同一件事的接续
+    _CONTINUES = ("retry", "note", "rewrite", "goal")
+
+    def _reply_target(self, ctx: ExecContext, seat: Seat, items: list[dict[str, Any]]) -> None:
+        """这一轮在回答哪些人的消息（Message.reply_to）：这一轮 @ 它的消息；委托交回 / 失败的那些委托记着的来源；
+        都没有、又是同一件事的接续（续接、延后的笔记、重写、长期目标）时沿用上一轮的。定时、插件叫来看的轮次为空。"""
+        with self._lock:
+            out = list(ctx.addressed)
+            for it in items:
+                if it["kind"] in ("delivered", "failed") and (t := self.store.tasks.get(it.get("task_id", ""))) is not None:
+                    out += t.reply_to
+            if not out and any(it["kind"] in self._CONTINUES for it in items):
+                out = list(seat.reply_to)
+            ctx.reply_to = _dedup(out)
+            if ctx.reply_to:
+                seat.reply_to = list(ctx.reply_to)
+
+    def _ctx_reply_to(self, ctx: ExecContext) -> list[str]:
+        """从这个上下文发起的委托记的来源：席位是这一轮的回答对象，委托里沿用上级委托的（只读一次字典，不必持锁）。"""
+        if ctx.kind == "seat":
+            return list(ctx.reply_to)
+        t = self.store.tasks.get(ctx.id)
+        return list(t.reply_to) if t is not None else []
 
     def _own_tasks(self, sid: str) -> set[str]:
         """调用方持有锁。这个席位直接发起的任务：它们的结果是委托回报，不算“别人共享的知识”。"""
@@ -6889,7 +6917,8 @@ class Network:
                                            task_ids=list(h.extra.get("task_ids", [])), steps=list(h.extra.get("steps", [])),
                                            wake=list(h.extra.get("wake", [])), private_to=sorted(self._owner_set(agent)),
                                            process_private=True,  # 所有者确认的是正文：过程仍只给他
-                                           attachments=list(h.extra.get("attachments", []))))
+                                           attachments=list(h.extra.get("attachments", [])),
+                                           reply_to=list(h.extra.get("reply_to", []))))
         elif h.kind == "delivery" and agent is not None and g is not None:
             task = self.store.tasks.get(h.context_id)
             if task is not None and task.status == TaskStatus.RUNNING:
@@ -7686,7 +7715,7 @@ class Network:
                     delegator_id=delegator.id, delegatee_id=target.id if target else None,
                     parent_task_id=parent_task_id, depth=ctx.depth + 1, delegation=delegation,
                     effective_constraints=_dedup(ctx.constraints + delegation.constraints), attachments=passed,
-                    caller_id=self._principal(ctx, delegator))
+                    caller_id=self._principal(ctx, delegator), reply_to=self._ctx_reply_to(ctx))
         # 委托两端的所有者看得到它；公共 Agent 那一端是委托为之而做的人，不是维护人（不变量 27）
         task.owners = _dedup([o for o in (task.caller_id if ctx.service else delegator.owner_id,
                                           (task.caller_id if target.is_public else target.owner_id) if target else None)
