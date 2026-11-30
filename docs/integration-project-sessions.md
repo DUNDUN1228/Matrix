@@ -7,7 +7,7 @@
 
 每个接口的请求参数、返回字段、错误码见 [api-for-business-systems.md](api-for-business-systems.md) 第三节（按接口逐个列出）；这里只写这两个场景要用的，示例里的返回只摘了关键字段。
 
-以前用“外部应用”（`mat_` 令牌、`/open/v1/*`、`/svc/*`）或“项目服务”接入的，先看文末的[概念怎么换](#概念怎么换)起的迁移说明。
+以前用“外部应用”（`mat_` 令牌、`/open/v1/*`、`/svc/*`）或“项目服务”接入的，先看文末的[概念怎么换](#概念怎么换)起的迁移说明；逐个接口的完整参数与映射见 [api-migration.md](api-migration.md)。
 
 ## 先弄清四件事
 
@@ -156,6 +156,7 @@ data: {"seq": 132, "type": "message.added", "ts": 1795677856.27,
 - **发一条、等它做完**：发消息的返回里有 `seq`，用它连
   `GET /api/events?conversation=<conv_id>&since=<seq>&until=idle`，这一轮（连同委托）做完服务端就关流；
   发消息到连上之间到的事件也会补上。返回的 `mentions` 是 `[]`（没人接）时不要等。
+- 会话里 Agent 的每一步（`run.progress`：工具名与输入摘要、中途的话）也在流里，可以拿来显示“正在做什么”。
 - `message.added` 且 `message.role == "agent"`：Agent 的回答（一轮结束时整条到，不是逐字流式）。
 - `conversation.updated`：`conversation.status` 是 `thinking`（在回答）/ `waiting`（在等它委托出去的工作）/ `idle`（这一轮结束）。
 - 断了重连时带 `since=<最后收到的 seq>`；也可以先 `GET /api/conversations/{conv_id}`（返回里有 `seq`），再用它的 `seq` 接着收。
@@ -272,8 +273,8 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 | 看服务名片（名称、说明） | `GET /svc/agents/{service}` | 看项目：成员、默认 Agent | `GET /api/projects/{project_id}`（读者） | 无 |
 | 调用服务：发一条消息，同一次请求 SSE 流式等到做完 | `POST /svc/agents/{service}/chat` `{message, session_id?}` | 第一次开项目会话；之后在会话里发消息；回答从事件流收 | `POST /api/projects/{project_id}/sessions`（读者，返回 `conv_id`）、`POST /api/conversations/{conv_id}/messages` `{text}`、`GET /api/events`（读者） | 发消息立即返回，不等回答；回答一轮结束时整条到（`message.added`），不是逐字流式；收回答用 `GET /api/events?conversation=<conv_id>&since=<发消息返回的 seq>&until=idle`，做完关流 |
 | 续接（带上 `session_id`） | `POST /svc/agents/{service}/chat` `{session_id}` | 往同一个会话继续发 | `POST /api/conversations/{conv_id}/messages`（读者） | `session_id` 就是现在的 `conv_id` |
-| 看过程：委托建了 / 换了状态、执行方的工具与中途的话、心跳 | `/svc/…/chat` 流里的 `tool`、`progress` 事件 | 会话状态 | `GET /api/events` 的 `conversation.updated`（`thinking` / `waiting` / `idle`，读者） | 逐步的过程只推给 Agent 的所有者（`run.progress`），读者看不到 |
-| 中断这一轮 | `POST /svc/sessions/{session_id}/interrupt` | 打断正在回答的那个 Agent | `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`（读者） | 要指明打断哪个 Agent |
+| 看过程：委托建了 / 换了状态、执行方的工具与中途的话、心跳 | `/svc/…/chat` 流里的 `tool`、`progress` 事件 | 会话里 Agent 的过程与状态 | `GET /api/events` 的 `run.progress`（每一步：工具名与输入摘要、中途的话）与 `conversation.updated`（`thinking` / `waiting` / `idle`，读者） | 读者看得到会话里 Agent 的每一步，没有工具输出；委托里执行方的过程只给委托两端的所有者 |
+| 中断这一轮 | `POST /svc/sessions/{session_id}/interrupt` | 打断正在回答的那个 Agent | `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`（那个 Agent 的所有者；公共 Agent 由读者自己） | 要指明打断哪个 Agent；读者停不了主持人的 Agent，要替主持人调 |
 
 #### 网页上的服务（Matrix 用户自己用）
 
@@ -316,7 +317,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AS_USER $J -d '{"archived": tr
 - **数据范围**：没有服务的 `scope`、收件目录。项目资料默认所有成员可见，用 `file-access` 按角色、成员收窄；Agent 写下的东西照常进它的工作目录、或经档案工具进项目。
 - **谁看得到**：项目会话只属于开它的人，主持人和其他参与者看不到（以前的服务会话也是这样）。被 @ 进来的别人的 Agent，它的所有者只看得到经过它的那几轮。
 - **过程**：以前 `/svc` 流里有 `progress`（委托、执行方的工具与中途的话）。现在业务系统只收到回答本身（`message.added`）和会话状态（`conversation.updated` 的 `thinking` / `waiting` / `idle`）；
-  逐步的过程只推给 Agent 的所有者（`run.progress`）。
+  会话里 Agent 的每一步照样推给读者（`run.progress`、回复的 `steps`），委托出去以后执行方的过程只给委托两端的所有者。
 - **超时**：以前 `/svc` 一次请求最多等 15 分钟。现在是异步的：发完消息就返回，等事件或轮询，没有这个上限。
 - **限频**：以前每把令牌每分钟 600 次。现在没有接口级的限频，业务系统自己控制并发。
 - **留痕**：以前档案日志记“经哪个应用”。现在只记是哪个用户做的，还不区分“网页上做的”与“业务系统替他做的”。

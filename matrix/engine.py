@@ -434,6 +434,34 @@ class Network:
     def can_see_message(self, m: Message, actor: str | None) -> bool:
         return actor is None or not m.audience or actor in m.audience
 
+    def sees_process(self, a: AgentNode | None, actor: str | None, conv: Conversation | None,
+                     live: bool = False) -> bool:
+        """看这个 Agent 在这个对话里的过程（步骤、唤醒摘要）：过程跟着对话走。调用方持有锁。
+        群聊里项目的参与者、项目会话里开会话的人都看得到（把 Agent 加进项目就是同意项目里的人用它、看它怎么做），
+        此外照旧给 can_watch 的人（所有者；公共 Agent 是这里的调用方）。过程里只有工具名与输入摘要、中途的话，
+        没有工具输出与思考（`_step`）。live：还在跑的这一轮，它读过的来源这里有人不该看时（不变量 22，回复会先给所有者确认），
+        实时过程只给 can_watch 的人。端侧 Agent 在共享项目里过程只给 can_watch 的人：它读的是所有者的电脑，
+        网络不知道读了什么（没有来源标签，不会拦回复），工具摘要与中途的话可能带出本机的路径与内容；回复照常全群可见。
+        终止、续接、审批、失败说明仍只给 can_watch 的人。"""
+        if actor is None or a is None:
+            return True
+        if self.can_watch(a, actor, conv):
+            return True
+        if conv is None or not self.can_see_conv(conv, actor):
+            return False
+        if not (conv.kind == "project" or (conv.kind == "session" and actor == conv.owner_id)):
+            return False
+        if (a.device_runtime or (a.remote and not a.is_public)) and \
+                (g := self.store.projects.get(conv.project_id or "")) is not None and g.shared:
+            return False  # 端侧、外部平台 Agent：网络不知道它在那边读了什么；公共的外部平台 Agent 按维护组设公共时的承诺放开
+        if live:
+            seat = conv.seats.get(a.id)
+            if seat is not None and seat.session_sources and flow.passes(
+                    seat.session_sources, self._conv_audience(conv, a), self._present(a),
+                    self._granted(conv.project_id, a.id)):
+                return False
+        return True
+
     def _check(self, ok: bool, what: str) -> None:
         if not ok:
             raise NetworkError(f"unknown {what}")  # 对没有权限的人，假装不存在（404），不泄露
@@ -5353,7 +5381,6 @@ class Network:
             return before[-1]
         return "thinking" if log[0][1] == "idle" else "idle"
 
-
     def _notify_delegator(self, task: Task, kind: str) -> None:
         """把委托回报放进委托方的收件箱：委托方在对话里的席位，或上一级任务。"""
         item = {"kind": kind, "task_id": task.id}
@@ -5821,7 +5848,7 @@ class Network:
         return out
 
     # 人看工作目录：Agent 的所有者浏览、下载它的席位与任务工作目录里的产物（只读，口径同委托产物）。
-    # 席位只给 Agent 的所有者（联合项目里过程只给所有者，不变量 13）；任务给两端的所有者（与委托产物的去向一致）。
+    # 席位只给 Agent 的所有者（联合项目里工作目录只给所有者，不变量 13）；任务给两端的所有者（与委托产物的去向一致）。
     def _workdir_of(self, kind: str, ref: str, actor: str | None) -> Path | None:
         """kind=seat：ref 是“对话/Agent”；kind=task：ref 是任务 id。端侧执行时返回 None（目录在用户电脑上）。"""
         with self._lock:
@@ -6861,6 +6888,7 @@ class Network:
                 self._append(conv, Message(id=new_id("msg"), role="agent", agent_id=agent.id, text=h.text,
                                            task_ids=list(h.extra.get("task_ids", [])), steps=list(h.extra.get("steps", [])),
                                            wake=list(h.extra.get("wake", [])), private_to=sorted(self._owner_set(agent)),
+                                           process_private=True,  # 所有者确认的是正文：过程仍只给他
                                            attachments=list(h.extra.get("attachments", []))))
         elif h.kind == "delivery" and agent is not None and g is not None:
             task = self.store.tasks.get(h.context_id)
@@ -9726,7 +9754,7 @@ class Network:
 
     # ================= 公共 Agent（不变量 27，docs/public-agents.md） =================
     # 维护组（所有者 + 维护人）申请，管理员批准；批准时冻结权限。公共之后所有用户都能私聊它、把它拉进项目（服务面）：
-    # 服务面里它只为调用方做事——私有目录只读、不写回，台账不列别处，不申请外溢，用调用方自己的授权，过程只给调用方，
+    # 服务面里它只为调用方做事——私有目录只读、不写回，台账不列别处，不申请外溢，用调用方自己的授权，终止、续接只给调用方，
     # 维护人只看用量。撤回公共：别人和它的私聊归档、没有维护人在的项目里移出（同 Store._one_trust_domain）。
     PUBLIC_NOTE_LIMIT = 1000
 
@@ -10188,7 +10216,7 @@ class Network:
                     "held": [self.held_view(h) for h in todo["held"]]}
 
     def conversation_detail(self, conv_id: str, actor: str | None = None) -> dict[str, Any]:
-        """联合项目里按人过滤：委托只给两端所有者；过程、唤醒摘要、失败说明、审批只给 Agent 的所有者。"""
+        """联合项目里按人过滤：委托只给两端所有者；过程、唤醒摘要按 sees_process（跟着对话走）；失败说明、审批、终止只给 Agent 的所有者。"""
         with self._lock:
             conv = self.visible_conv(conv_id, actor)
             tasks = [t.to_dict() for t in self.store.tasks.values()
@@ -10197,20 +10225,22 @@ class Network:
                          if p.conversation_id == conv_id and self.can_review_proposal(p, actor)]
             mine = {a for a in conv.seats if self.store.agents.get(a) and self.can_watch(self.store.agents[a], actor, conv)}
             live = {a: list(self._live.get(seat_id(conv_id, a), [])) for a in conv.seats
-                    if seat_id(conv_id, a) in self._running and a in mine}
+                    if seat_id(conv_id, a) in self._running
+                    and self.sees_process(self.store.agents.get(a), actor, conv, live=True)}
             running = [a for a in conv.seats if seat_id(conv_id, a) in self._running]
             approvals = [{**a.to_dict(), "can_decide": actor is None or a.owner_id in (None, actor)}
                          for a in self.store.approvals.values() if a.conversation_id == conv_id and a.status == "pending"
                          and (actor is None or a.owner_id in (None, actor))]
             d = self.conversation_view(conv, actor)
             g = self.store.projects.get(conv.project_id or "")
-            return {**d, "messages": [self.message_view(m, actor) for m in conv.messages
+            return {**d, "messages": [self.message_view(m, actor, conv) for m in conv.messages
                                       if self.can_see_message(m, actor)],
                     "tasks": sorted(tasks, key=lambda t: t["created_at"]), "proposals": proposals,
                     "requests": [self.request_card(r, actor) for r in self.store.requests.values()
                                  if r.conversation_id == conv_id and self.can_see_request(r, actor)],
                     "seq": self.bus.last_seq,  # 这份快照对应的事件序号：GET /api/events?since= 从这里接，不漏
                     "approvals": approvals, "members": self._members(conv), "live": live, "running": running,
+                    "stoppable": [a for a in live if a in mine],  # 看得到过程的人不一定能终止：只有 can_watch 的人
                     "questions": [{**self.question_view(q), "can_answer": actor is None or q.target_user_id == actor}
                                   for q in self.store.questions.values()
                                   if q.conversation_id == conv_id and q.status == "pending" and q.target_user_id
@@ -10238,13 +10268,16 @@ class Network:
         d["message_count"] = sum(1 for m in c.messages if self.can_see_message(m, actor))
         return d
 
-    def message_view(self, m: Message, actor: str | None) -> dict[str, Any]:
+    def message_view(self, m: Message, actor: str | None, conv: Conversation | None = None) -> dict[str, Any]:
+        """调用方持有锁。过程（steps、wake）按 sees_process；委托链接只给看得到那个委托的人（两端所有者）。"""
         d = _msg(m)
         if actor is not None and m.private_to and actor not in m.private_to:
-            d["steps"], d["wake"] = [], []
+            if m.process_private or not self.sees_process(self.store.agents.get(m.agent_id or ""), actor, conv):
+                d["steps"], d["wake"] = [], []
             d["task_ids"] = [t for t in m.task_ids if t in self.store.tasks and self.can_see_task(self.store.tasks[t], actor)]
         d.pop("audience", None)
         d.pop("private_to", None)
+        d.pop("process_private", None)
         return d
 
     def _members(self, conv: Conversation) -> list[str]:
@@ -10301,7 +10334,7 @@ class Network:
 
     def event_view(self, ev_type: str, data: dict[str, Any], actor: str | None) -> dict[str, Any] | None:
         """SSE 推送前按用户过滤（不变量 13）：返回给这个用户看的事件数据，None 表示不推送。
-        联合项目里：委托事件只给两端所有者；运行过程只给 Agent 的所有者；消息去掉不给他看的过程。"""
+        联合项目里：委托事件只给两端所有者；席位的运行过程跟着对话走（sees_process），其余运行事件只给 Agent 的所有者。"""
         if actor is None:
             return data
         with self._lock:
@@ -10351,12 +10384,14 @@ class Network:
                     a = self.store.agents.get(t.delegatee_id or "")
                     return data if a is None or self.can_watch(a, actor, task=t) else None
                 return data
-            if isinstance(ctx_id, str) and "/" in ctx_id:  # 席位的运行过程：只给 Agent 的所有者
+            if isinstance(ctx_id, str) and "/" in ctx_id:  # 席位的运行过程：跟着对话走；其余运行事件只给 Agent 的所有者
                 conv_id, _, agent_id = ctx_id.partition("/")
                 c = self.store.conversations.get(conv_id)
                 a = self.store.agents.get(agent_id)
                 if c is not None and not self.can_see_conv(c, actor):
                     return None
+                if ev_type == "run.progress" and c is not None:
+                    return data if self.sees_process(a, actor, c, live=True) else None
                 return data if a is None or (self.can_watch(a, actor, c) if c is not None else self.can_use_agent(a, actor)) \
                     else None
             conv_id = data.get("conversation_id") or (data.get("conversation") or {}).get("id")
@@ -10369,7 +10404,7 @@ class Network:
                 if ev_type == "message.added":
                     m = next((x for x in reversed(c.messages) if x.id == data["message"]["id"]), None)
                     if m is not None:
-                        return {**data, "message": self.message_view(m, actor)} if self.can_see_message(m, actor) \
+                        return {**data, "message": self.message_view(m, actor, c)} if self.can_see_message(m, actor) \
                             else None
                 if ev_type == "conversation.updated":
                     return {**data, "conversation": self.conversation_view(c, actor)}
