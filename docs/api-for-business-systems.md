@@ -2,6 +2,7 @@
 
 给要把 Matrix 接进自己系统的后端开发者：怎么鉴权、哪些接口可以放心用、返回什么、出错怎么认。
 想直接照着接“建项目 + 项目会话”，看 [integration-project-sessions.md](integration-project-sessions.md)，那里是按步骤写的。
+会话相关接口的完整说明（场景时序图、每个接口的权限、请求与响应示例、错误码）在 [conversation-api.md](conversation-api.md)。
 
 Matrix 没有单独的“开放接口”：业务系统调的就是网页自己用的 `/api/*`，**每次请求等同某个用户本人**，
 他在网页上能做什么、看到什么，接口就能做什么、看到什么（不变量 13）。所以没有应用、令牌、系统账号这些概念。
@@ -626,7 +627,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 | 409 | `这个对话已归档…，只读` | 会话已归档 |
 | 409 | `你已不在这个项目里，会话只读` | |
 | 409 | `附件 … 不存在：先上传到这个对话` | `attachments` 里的 `sha` 没在这个对话上传过 |
-| 422 | `消息不能为空` | `text` 是空白且没有附件 |
+| 409 | `消息不能为空` | `text` 是空白且没有附件 |
 
 ```bash
 curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H "Content-Type: application/json" \
@@ -716,7 +717,7 @@ curl -X POST "$MATRIX/api/conversations/conv-fdfe42ba/attachments?name=invoice.p
 
 **返回** 200：`{"ok": true}`；会话里会多一条 `role=system` 的消息说明这一轮被终止。
 
-**错误**：409 `只有这个 Agent 的所有者能终止它的运行`；404（它这时没有在这个会话里运行）。
+**错误**：409 `只有这个 Agent 的所有者能终止它的运行`；409 `这一轮已经结束，没有在运行`。
 
 #### `POST /api/questions/{question_id}`：回答 Agent 的提问
 

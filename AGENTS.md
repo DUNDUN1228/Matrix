@@ -48,7 +48,7 @@ CHARTER 讲"我们要往哪走"。需要判断某个改动是否该做时，以 
 | 外部平台 Agent：平台目录、驱动、远程运行时、`/mcp/remote`（密钥 + 会话 id、先等再绑）、调用方授权透传 | [docs/remote-agents.md](docs/remote-agents.md)；接公司内部平台（确认清单、目录、写驱动、本地测、验收）见 [docs/remote-agent-authoring.md](docs/remote-agent-authoring.md)，样板 `examples/remote-agent/`（改了驱动接口要同步改这两处），不变量 28 |
 | 公共 Agent：维护组、管理员批准、服务面与维护面、调用方（`principal`）、用量 | [docs/public-agents.md](docs/public-agents.md)（第 10 节是第一版的实现说明），不变量 27 |
 | 项目、助理、项目会话、旧数据迁移 | [docs/reference/projects.md](docs/reference/projects.md)，设计见 [docs/projects.md](docs/projects.md) |
-| 外部应用、项目服务移除后的接口搬迁：旧接口（`/open/v1`、`/svc`、`/api/services*`）与新接口的完整参数、映射 | [docs/api-migration.md](docs/api-migration.md)；接入流程见 [docs/integration-project-sessions.md](docs/integration-project-sessions.md) |
+| 外部应用、项目服务移除后的接口映射：鉴权、对象字段、旧接口（`/open/v1`、`/svc`、`/api/services*`）与新接口的请求体、响应体和字段映射、已删除的能力、迁移校验清单 | [docs/integration-api-mapping.md](docs/integration-api-mapping.md)；接入流程见 [docs/integration-project-sessions.md](docs/integration-project-sessions.md) |
 | 助理对话：跨项目总览、起草、定时与早报 | [docs/reference/assistant.md](docs/reference/assistant.md) |
 | IM 入口（在企业微信等 IM 里和助理单聊）、IM 驱动、绑定 | [docs/reference/im.md](docs/reference/im.md)；接企业内部 IM（确认清单、连接方式、写驱动、本地测、上线、真机验收）见 [docs/im-driver-authoring.md](docs/im-driver-authoring.md)，样板 `examples/im-driver/`（改了驱动接口要同步改这两处） |
 | 对外页面（发布物，原交付件；技能包已并进模板）：读者、版本与跟随档案、订阅生效条件、插件视图、反馈 | [docs/reference/releases.md](docs/reference/releases.md)，设计见 [docs/project-publishing.md](docs/project-publishing.md)，示例 `examples/delivery-dashboard/` |
@@ -63,7 +63,7 @@ CHARTER 讲"我们要往哪走"。需要判断某个改动是否该做时，以 
 | 控制面的生产级方案（设计，未实现）：状态进数据库、重启不打断运行、备机接管、按租户分片、登录加固 | [docs/control-plane.md](docs/control-plane.md) |
 | 任何会改变引擎行为的改动 | [docs/reference/invariants.md](docs/reference/invariants.md) 里相关条目的全文 |
 | 用公司账号登录（单点登录）：`login.json`、内置 OAuth2 驱动、登录驱动接口、身份怎么对到用户；外部系统带着用户凭据直接调 `/api/*`（`api_auth`、`verify`，第八节）；临时方案：业务后端凭共享密钥替用户调（`api_keys`，第九节） | [docs/login-driver-authoring.md](docs/login-driver-authoring.md)，样板 `examples/login-driver/`（改了驱动接口、`login.json` 字段要同步改这两处） |
-| 业务系统接入：怎么鉴权、`/api/*` 里可以依赖的稳定子集、事件流；照着接“建项目 + 定默认 Agent + 项目会话” | [docs/api-for-business-systems.md](docs/api-for-business-systems.md)、[docs/integration-project-sessions.md](docs/integration-project-sessions.md)（改了表里的接口、请求字段、返回字段、状态码要同步改这两处；`tests/test_docs.py` 检查写了的接口都在、请求体字段都写了） |
+| 业务系统接入：怎么鉴权、`/api/*` 里可以依赖的稳定子集、事件流；照着接“建项目 + 定默认 Agent + 项目会话”；会话接口的约定、对象、场景时序与逐个接口详述 | [docs/api-for-business-systems.md](docs/api-for-business-systems.md)、[docs/integration-project-sessions.md](docs/integration-project-sessions.md)、[docs/conversation-api.md](docs/conversation-api.md)（改了表里的接口、请求字段、返回字段、状态码要同步改这三处；`tests/test_docs.py` 检查写了的接口都在、请求体字段都写了） |
 | 登录、`/internal/*`、沙箱、文件下载、部署 | [docs/reference/security.md](docs/reference/security.md)；部署见 [deploy/README.md](deploy/README.md)（只管 Matrix 一个容器），对外暴露（反向代理的要求、Caddy 示例）见 [docs/reverse-proxy.md](docs/reverse-proxy.md) |
 | 管理后台：用量台账（只看用量不看内容）、云侧模型目录、给用户发重置密码链接 | [docs/reference/admin.md](docs/reference/admin.md) |
 | 前端样式：颜色、字号、间距、圆角、通用部件，插件页面的样式 | [docs/design-system.md](docs/design-system.md)，变量在 `matrix/static/tokens.css`，样式指南页 `/static/ui.html`；`tests/test_design.py` 检查迁移过的文件不写死颜色 |

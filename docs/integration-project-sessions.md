@@ -7,7 +7,7 @@
 
 每个接口的请求参数、返回字段、错误码见 [api-for-business-systems.md](api-for-business-systems.md) 第三节（按接口逐个列出）；这里只写这两个场景要用的，示例里的返回只摘了关键字段。
 
-以前用“外部应用”（`mat_` 令牌、`/open/v1/*`、`/svc/*`）或“项目服务”接入的，先看文末的[概念怎么换](#概念怎么换)起的迁移说明；逐个接口的完整参数与映射见 [api-migration.md](api-migration.md)。
+以前用“外部应用”（`mat_` 令牌、`/open/v1/*`、`/svc/*`）或“项目服务”接入的，先看文末的[概念怎么换](#概念怎么换)起的迁移说明；逐个接口的请求体、响应体与字段映射见 [integration-api-mapping.md](integration-api-mapping.md)。会话接口的完整说明（场景时序、每个接口的权限与错误码）见 [conversation-api.md](conversation-api.md)。
 
 ## 先弄清四件事
 
