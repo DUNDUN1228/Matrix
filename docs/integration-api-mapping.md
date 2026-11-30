@@ -728,7 +728,7 @@ data: {"text": "打车费凭发票和行程单报销……"}
 
 ```json
 {"id": "msg-0b850190", "role": "user", "text": "出差的打车费怎么报？",
- "mentions": ["agent-b5b043fe"], "attachments": [], "ts": 1795677856.27, "seq": 1042}
+ "mentions": ["agent-b5b043fe"], "attachments": [], "ts": 1795677856.27, "answers": null, "seq": 1042}
 ```
 
 新请求 3：`GET /api/events?conversation={conv_id}&since={seq}&until=idle`
@@ -763,7 +763,7 @@ SSE 事件对照：
 |---|---|---|---|
 | `session`（第一条） | `{session_id}` | 没有 | 会话 id 来自请求 1；流的起点用请求 2 的 `seq` |
 | `delta` | `{text}`：入口 Agent 逐段的话 | 没有逐字流 | 回答在一轮结束时整条到 |
-| `done` | `{text}`：完整回答 | `message.added` + `conversation.updated`（`idle`）+ 关流 | `message.role == "agent"` 的那几条（委托时可能先有一条“已交给…”）；`idle` 才算做完 |
+| `done` | `{text}`：完整回答 | `message.added` + `conversation.updated`（`idle`）+ 关流 | `message.role == "agent"` 且 `message.reply_to` 里有这条问题的 id 的那几条（委托时可能先有一条“已交给…”）；`idle` 才算做完 |
 | `tool` | `{name, input: {brief}}` | `run.progress`（`step.kind == "tool"`） | `step.tool`、`step.brief`；委托里执行方的工具只给委托两端的所有者 |
 | `progress`（`kind: text`） | 执行方中途的话 | `run.progress`（`step.kind == "text"`） | 会话里 Agent 中途的话照推 |
 | `progress`（`kind: task`） | 委托建了、换了状态 | `conversation.updated`（`waiting`）；回复 `steps` 里的 `delegate` 一步 | 委托的详情只给委托两端的所有者 |

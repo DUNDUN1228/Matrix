@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from matrix.engine import Network
-from matrix.runtime import ScriptedRuntime
+from matrix.runtime import ScriptCall, ScriptedRuntime
 from tests.test_joint import _cross_handler
 from tests.test_users import client, joint, users
 
@@ -131,3 +131,108 @@ def test_status_at(tmp_path: Path):
     assert net.status_at(chat.id, 5, "idle") == "idle"                 # 第一次变成 thinking：之前空闲
     net._status_log[chat.id] = [(40, "idle")]
     assert net.status_at(chat.id, 35, "idle") == "thinking"            # 第一次变成 idle：之前在忙（更早的已不在记录里）
+
+
+def test_reply_to_links_answers_to_the_question(tmp_path: Path):
+    """回答消息的 reply_to：这一轮 @ 它的消息；委托交回后汇总的那一轮沿用发起委托那一轮的；
+    两个问题排队时各自对得上；发消息的返回带 answers。"""
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    c = client(net, "bob@x.io")
+    conv = c.post(f"/api/projects/{g.id}/sessions", json={"agent": a.id}).json()
+    sent = c.post(f"/api/conversations/{conv['id']}/messages", json={"text": "研究一下"}).json()
+    assert sent["answers"] is None and sent["mentions"] == [a.id]
+    evs = _events(c, conversation=conv["id"], since=sent["seq"], until="idle")
+    replies = [e["data"]["message"] for e in evs if e["type"] == "message.added" and e["data"]["message"]["role"] == "agent"]
+    assert [m["text"] for m in replies] == ["已委托 B", "A 汇总完成"]
+    assert all(m["reply_to"] == [sent["id"]] for m in replies)          # 委托回来的那条也对得上
+    t = next(x for x in net.store.tasks.values() if x.conversation_id == conv["id"])
+    assert t.reply_to == [sent["id"]]
+
+    second = c.post(f"/api/conversations/{conv['id']}/messages", json={"text": "再研究一下"}).json()
+    evs = _events(c, conversation=conv["id"], since=second["seq"], until="idle")
+    replies = [e["data"]["message"] for e in evs if e["type"] == "message.added" and e["data"]["message"]["role"] == "agent"]
+    assert replies and all(m["reply_to"] == [second["id"]] for m in replies)
+    user_msgs = [e for e in evs if e["type"] == "message.added" and e["data"]["message"]["role"] == "user"]
+    assert all(e["data"]["message"]["reply_to"] == [] for e in user_msgs)
+
+
+def test_reply_to_for_queued_messages_and_resume(tmp_path: Path):
+    """上一条还在答时又发了两条：走真实的发消息，排着的两条在下一轮里一起答，reply_to 两条都列；
+    失败通知带 reply_to；续接的那一轮沿用上一轮的。"""
+    import threading
+    calls = {"n": 0}
+    gate, started = threading.Event(), threading.Event()
+
+    def handler(call: ScriptCall) -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            call.fail("RUNTIME_ERROR: boom")
+        if calls["n"] == 3:  # 第二个问题这一轮：卡住，等后两条排进来
+            started.set()
+            assert gate.wait(10)
+        return f"答好了 {calls['n']}"
+
+    net = Network(ScriptedRuntime(handler), tmp_path, seed=False)
+    alice, = users(net, "alice@x.io")
+    a = net.create_agent("A", "a", [], [], actor=alice)
+    g = net.create_project("P", "", [a.id], actor=alice)
+    conv = net.create_session(g.id, actor=alice, agent=a.id)
+    m1 = net.send_message(conv.id, "第一个问题", background=False, actor=alice)  # 这一轮失败
+    fail = next(m for m in conv.messages if m.role == "system")
+    assert fail.reply_to == [m1.id]
+    net.resume_conversation(conv.id, a.id, actor=alice)
+    net.wait_idle(conv.id)
+    reply = next(m for m in reversed(conv.messages) if m.role == "agent")
+    assert reply.text == "答好了 2" and reply.reply_to == [m1.id]       # 续接那一轮没有新的 @，沿用
+
+    m2 = net.send_message(conv.id, "问题二", actor=alice)               # 后台跑，卡在 handler 里
+    assert started.wait(10)
+    m3 = net.send_message(conv.id, "问题三", actor=alice)
+    m4 = net.send_message(conv.id, "问题四", actor=alice)
+    gate.set()
+    net.wait_idle(conv.id)
+    replies = {m.text: m.reply_to for m in conv.messages if m.role == "agent"}
+    assert replies["答好了 3"] == [m2.id]
+    assert replies["答好了 4"] == [m3.id, m4.id]                         # 排着的两条一起答
+
+
+def test_reply_target_rules(tmp_path: Path):
+    """长期目标续跑用建目标那一轮的；定时的轮次把上一轮的回答对象清掉，之后的续接不沿用更早的问题；
+    插件 route 叫来看的人的消息算回答对象，Agent 的消息不算；委托对外的视图里没有 reply_to（不变量 18）。"""
+    from matrix.engine import ExecContext, new_id
+    from matrix.models import Message
+    net, alice, bob, a, b, g, chat = _net(tmp_path)
+    seat = net._seat(chat, a.id)
+    ctx = lambda: ExecContext(kind="seat", id=f"{chat.id}/{a.id}", agent_id=a.id, conversation_id=chat.id,  # noqa: E731
+                              project_id=g.id, authority=[], constraints=[], depth=0, chain=[a.id])
+
+    net._goal_track(seat, [{"tool": "create_goal", "status": "completed",
+                            "result": {"goal": {"id": "goal-1", "objective": "x", "phase": "active"}}}], ["msg-q1"])
+    assert seat.goal["reply_to"] == ["msg-q1"]                          # 续跑用建目标那一轮的
+    net._goal_track(seat, [{"tool": "update_goal", "status": "completed",
+                            "result": {"goal": {"id": "goal-1", "objective": "x", "phase": "active"}}}], ["msg-q9"])
+    assert seat.goal["reply_to"] == ["msg-q1"]                          # 同一个目标更新时不换
+    seat.reply_to = ["msg-old"]
+    c = ctx()
+    net._reply_target(c, seat, [{"kind": "goal", "goal_id": "goal-1", "round": 1}], chat)
+    assert c.reply_to == ["msg-q1"]
+
+    seat.reply_to = ["msg-old"]
+    c = ctx()
+    net._reply_target(c, seat, [{"kind": "schedule", "schedule_id": "s1"}], chat)
+    assert c.reply_to == [] and seat.reply_to == []                    # 定时清掉
+    c = ctx()
+    net._reply_target(c, seat, [{"kind": "retry"}], chat)
+    assert c.reply_to == []                                            # 之后的续接不沿用更早的问题
+
+    human = Message(id=new_id("msg"), role="user", text="大家看看", user_id=bob)
+    robot = Message(id=new_id("msg"), role="agent", text="我的看法", agent_id=b.id)
+    chat.messages = [*chat.messages, human, robot]
+    c = ctx()
+    net._reply_target(c, seat, [{"kind": "route", "message_id": human.id}, {"kind": "route", "message_id": robot.id}], chat)
+    assert c.reply_to == [human.id]
+
+    net.send_message(chat.id, "@A 研究一下", background=False, actor=alice)
+    t = next(iter(net.store.tasks.values()))
+    assert t.reply_to and "reply_to" not in t.to_dict() and "reply_to" not in net.task_detail(t.id, bob)
+    assert t.to_dict(full=True)["reply_to"] == t.reply_to               # 保存的照样有

@@ -1767,7 +1767,7 @@ def create_app(network: Network, im: ImBridge | None = None, login: LoginService
         m = network.send_message(conv_id, body.text, body.mentions, actor=user.id,
                                  attachments=[a.model_dump() for a in body.attachments])
         return {"id": m.id, "role": m.role, "text": m.text, "mentions": m.mentions, "ts": m.ts,
-                "attachments": m.attachments, "seq": seq}
+                "attachments": m.attachments, "answers": m.answers, "seq": seq}
 
     # ---- 对话附件：先上传，再随消息发出；看不到对话的人上传、下载一律 404 ----
     @app.post("/api/conversations/{conv_id}/attachments")
