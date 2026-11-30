@@ -514,6 +514,25 @@ const throttle = (fn, ms) => {
 const schedule = throttle(() => reload().catch(() => {}), 250);
 const scheduleConv = throttle(() => refreshConv(), 250);
 const scheduleTask = throttle(() => renderTask(), 400);
+const scheduleThread = throttle(() => { if (chatShown()) renderThread(); }, 150);
+// 同服务端 _live 的合并：工具结果只更新对应调用的状态，其余追加，最多留 200 步。
+// 快照可能已经带上了这一步（取快照时步骤已记下、事件还没发出）：同一步（kind + call_id + ts）不重复加
+function mergeStep(live, step) {
+  if (step.kind === "result") {
+    const s = [...live].reverse().find((x) => x.call_id === step.call_id);
+    if (s) s.status = step.status;
+    return;
+  }
+  if (live.some((x) => x.kind === step.kind && x.call_id === step.call_id && x.ts === step.ts)) return;
+  live.push(step);
+  if (live.length > 200) live.splice(0, live.length - 200);
+}
+// 正在打开的对话最近收到的过程步骤：重拉的快照比这些步骤旧时补回去（快照的 seq 之后的）
+const stepLog = [];
+function replaySteps(c) {
+  for (const e of stepLog)
+    if (e.conv === c.id && e.seq > (c.seq ?? 0) && c.live?.[e.aid]) mergeStep(c.live[e.aid], e.step);
+}
 
 function onEvent(ev) {
   S.seq = ev.seq;  // 事件流按序到达：最后收到的就是续接点（服务重启后序号会从头计）
@@ -523,10 +542,21 @@ function onEvent(ev) {
     else S.running.delete(d.task.id);
   }
   if (ev.type === "run.progress") {
-    if (chatShown() && d.conversation_id === S.convId) scheduleConv();
+    if (chatShown() && d.conversation_id === S.convId) {
+      // 群聊里人人都收得到过程：这一轮已经在显示时就地合进这一步，不再整个重拉对话（只有一轮开始时拉一次）
+      if (d.context === "seat" && d.step) {
+        stepLog.push({ seq: ev.seq, conv: d.conversation_id, aid: d.agent_id, step: d.step });
+        if (stepLog.length > 400) stepLog.splice(0, stepLog.length - 400);
+      }
+      const live = d.context === "seat" && S.conv?.id === d.conversation_id ? S.conv.live?.[d.agent_id] : null;
+      if (live && d.step) { mergeStep(live, d.step); scheduleThread(); } else scheduleConv();
+    }
     if (d.context === "task" && d.context_id === S.taskSel) scheduleTask();
     return;
   }
+  // 某个 Agent 的这一轮发言到了：它的实时过程就此结束，下一轮的第一步重拉一次，不接在这一轮后面
+  if (ev.type === "message.added" && d.message?.agent_id && S.conv?.id === d.conversation_id && S.conv.live)
+    delete S.conv.live[d.message.agent_id];
   if (ev.type === "request.updated") {
     if (S.view === "board") loadBoard();
     if (chatShown() && d.conversation_id === S.convId) scheduleConv();
@@ -3013,6 +3043,7 @@ async function loadConv(id) {
     const c = await api(`/api/conversations/${id}`);
     if (!fresh()) return;
     convApplied = n;
+    replaySteps(c);
     S.conv = c;
     convOk();
   } catch (e) {
@@ -3414,7 +3445,7 @@ function renderThread() {
     const who = agent(aid);
     const pending = c.tasks.filter((t) => !t.parent_task_id && !assigned.has(t.id) && t.delegator_id === aid).map((t) => t.id);
     items.push(`<li class="msg agent">${avatar(who?.name, "sm")}<div class="content"><div class="who"><b>${esc(who?.name)}</b>运行中
-      <button type="button" class="ghost sm stop-run" data-agent="${esc(aid)}" title="终止这一轮；会话保留，之后可以点“继续”接着做">停止</button></div>
+      ${(c.stoppable || []).includes(aid) ? `<button type="button" class="ghost sm stop-run" data-agent="${esc(aid)}" title="终止这一轮；会话保留，之后可以点“继续”接着做">停止</button>` : ""}</div>
       ${stepsHtml(live, true)}${pending.length ? `<div class="delegs">${treeOf(pending)}</div>` : ""}
       <span class="typing" aria-label="处理中"><i></i><i></i><i></i></span></div></li>`);
   });
