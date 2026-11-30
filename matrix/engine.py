@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import hmac
 import inspect
@@ -305,6 +306,7 @@ class Network:
             self.bus.attach(self.store.backend.events)
         self._contexts: dict[str, ExecContext] = {}
         self._live: dict[str, list[dict[str, Any]]] = {}  # 运行中的执行上下文 id → 过程（不持久化）
+        self._status_log: dict[str, list[tuple[int, str]]] = {}  # 对话 → 最近的状态变化（事件序号, 新状态），不持久化
         self._running: set[str] = set()   # 正在跑一轮的执行上下文 id
         self._waking = 0                   # 一轮结束后正在唤醒排队的沙箱运行（还没登记进 _running）：wait_quiet 也要等
         self._stops: dict[str, threading.Event] = {}  # 正在跑的一轮 -> 人终止它的信号（stop_run）
@@ -4809,6 +4811,7 @@ class Network:
             if not conv.archived:
                 raise NetworkError("群聊随项目存在、私聊随 Agent 存在，不能删除；可以清空聊天记录")
             del self.store.conversations[conv_id]
+            self._status_log.pop(conv_id, None)
             self._prune_attachments(conv_id)
             self.store.save()
             self._forget_platform_uploads(conv)
@@ -5331,7 +5334,25 @@ class Network:
                 return
             conv.status = status
             self.store.save()
-        self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        ev = self.bus.emit("conversation.updated", conversation=conv.to_dict(full=False))
+        with self._lock:
+            log = self._status_log.setdefault(conv.id, [])
+            bisect.insort(log, (ev.seq, status))
+            del log[:-STATUS_LOG]
+
+    def status_at(self, conv_id: str, seq: int, now: str) -> str:
+        """对话在第 seq 个事件那一刻的状态（GET /api/events?until=idle 用）：那之前最后一次状态变化；
+        记下的变化都在 seq 之后时，按第一次变化反推（状态只在变的时候记：第一次变成 idle，之前就在忙）；
+        一次也没变过就是现在的状态。只看内存，不翻事件库。"""
+        with self._lock:
+            log = list(self._status_log.get(conv_id, []))
+        if not log:
+            return now
+        before = [s for q, s in log if q <= seq]
+        if before:
+            return before[-1]
+        return "thinking" if log[0][1] == "idle" else "idle"
+
 
     def _notify_delegator(self, task: Task, kind: str) -> None:
         """把委托回报放进委托方的收件箱：委托方在对话里的席位，或上一级任务。"""
@@ -10188,6 +10209,7 @@ class Network:
                     "tasks": sorted(tasks, key=lambda t: t["created_at"]), "proposals": proposals,
                     "requests": [self.request_card(r, actor) for r in self.store.requests.values()
                                  if r.conversation_id == conv_id and self.can_see_request(r, actor)],
+                    "seq": self.bus.last_seq,  # 这份快照对应的事件序号：GET /api/events?since= 从这里接，不漏
                     "approvals": approvals, "members": self._members(conv), "live": live, "running": running,
                     "questions": [{**self.question_view(q), "can_answer": actor is None or q.target_user_id == actor}
                                   for q in self.store.questions.values()
@@ -10250,6 +10272,30 @@ class Network:
             return k
 
     # ================= 事件可见性 =================
+    _CONV_KEYS = ("conversation", "task", "question", "approval", "request", "proposal", "held", "message")
+
+    def event_conversation(self, data: dict[str, Any]) -> str | None:
+        """事件属于哪个对话（按会话过滤事件流用，先于 event_view，只看字段、不持锁）：
+        conversation_id；嵌套对象（会话、委托、提问、审批……）里的 conversation_id；席位上下文“对话/Agent”；
+        委托上下文按委托所在的对话。都没有就是 None（不属于任何对话，按会话过滤时不推）。"""
+        if isinstance(c := data.get("conversation_id"), str):
+            return c
+        conv = data.get("conversation")
+        if isinstance(conv, dict) and isinstance(conv.get("id"), str):
+            return conv["id"]
+        for k in self._CONV_KEYS[1:]:
+            v = data.get(k)
+            if isinstance(v, dict) and isinstance(v.get("conversation_id"), str):
+                return v["conversation_id"]
+        ctx_id = data.get("context_id") or data.get("task_id")
+        if isinstance(ctx_id, str):
+            if "/" in ctx_id:
+                return ctx_id.partition("/")[0]
+            t = self.store.tasks.get(ctx_id)
+            if t is not None:
+                return t.conversation_id
+        return None
+
     def event_visible(self, ev_type: str, data: dict[str, Any], actor: str | None) -> bool:
         return self.event_view(ev_type, data, actor) is not None
 
@@ -10634,6 +10680,7 @@ def _safe(key: str) -> str:
 
 
 MAX_STEPS = 200  # 单轮最多保留的过程条目
+STATUS_LOG = 32  # 每个对话记下的最近几次状态变化（事件流 until=idle 判断 since 那一刻在不在忙）
 
 
 def _step(ev: dict[str, Any]) -> dict[str, Any] | None:
