@@ -196,11 +196,82 @@ data: {"seq": 1043, "type": "message.added", "ts": 1795677861.02, "data": {...}}
 | `question.updated` | `question`（提问对象） | 有问题等这个人回答，或问题已回答、作废 |
 | `task.created` / `task.updated` | `task` | 会话里发起的委托建了、换了状态（只给委托两端的所有者） |
 
-## 三、场景时序
+## 三、会话配置
+
+会话本身能配的只有三项：标题、默认回答成员、归档。一个会话里 Agent 怎么回答，还取决于项目、Agent、用户自己的授权和部署方的设置。
+下表按“谁配、在哪配、什么时候生效”列出，都是对**这个会话**有影响的。
+
+### 3.1 会话本身
+
+| 配置 | 字段 | 怎么设（替谁调） | 什么时候生效 |
+|---|---|---|---|
+| 标题 | `title`，≤120 | 开会话时给；之后 `PATCH /api/sessions/{conv_id} {title}`（会话主人）。不给时是 `"新会话"`，第一条消息后按内容自动起 | 立刻 |
+| 默认回答成员 | `agent_id` | 开会话时 `agent`；之后 `PATCH /api/sessions/{conv_id} {agent}`，`null` = 不要（会话主人） | 下一条没 @ 的消息起 |
+| 归档 | `archived` | `PATCH /api/sessions/{conv_id} {archived: true / false}`（会话主人） | 立刻：归档后发消息、传附件返回 409 |
+
+**默认回答成员怎么定**（开会话时按顺序取第一个有的）：
+
+1. 请求里的 `agent`（项目里的一个 Agent，id 或名字）；
+2. 请求里的 `join`：先把自己的助理带进项目，它当默认成员；
+3. 项目的 `default_agent_id`（主持人在项目上设的）；
+4. 这个用户的助理，前提是它已经在项目里；
+5. 都没有：`agent_id` 为 `null`，没 @ 的消息只留在会话里，没人回答。
+
+要知道的：
+- 每个会话**各自记着**自己的默认成员。主持人改项目的 `default_agent` 只影响之后新开的会话，已开的会话要逐个 `PATCH`。
+- 会话记着的默认成员离开项目后，没 @ 的消息就没人接（发消息返回的 `mentions` 是 `[]`）；会话里的 `agent_id` 不会自动换人。
+- 默认成员只管“没 @ 时交给谁”。@ 了谁就是谁接，项目里的任何 Agent 都能 @（会话详情的 `members`）。
+
+### 3.2 项目（主持人配，对项目里所有会话生效）
+
+| 配置 | 对会话的影响 | 怎么设 | 什么时候生效 |
+|---|---|---|---|
+| 成员 `member_ids` | 会话里能 @ 谁、Agent 能委托谁 | `POST /api/projects`、`PATCH /api/projects/{id} {member_ids}`、`POST`/`DELETE …/members` | 立刻 |
+| 默认回答成员 `default_agent_id` | 之后新开的会话的默认成员 | `PATCH /api/projects/{id} {default_agent}` | 新开的会话 |
+| 纲要 `brief` | 每一轮推给 Agent 的项目目标、范围 | `PUT /api/projects/{id}/brief {text}` | Agent 的下一轮 |
+| 资料 `files` | Agent 能读的项目文件（工作目录 `project/`） | `POST /api/projects/{id}/files?name=` | Agent 的下一轮 |
+| 资料可见范围 `file_access` | 哪些成员读得到哪份资料（默认都读得到） | `PUT /api/projects/{id}/file-access {path, roles, agents}` | Agent 的下一轮 |
+| 项目技能 `skills` | Agent 在这个项目里多出的做法 | `PUT /api/projects/{id}/skills` | Agent 的下一轮 |
+| 插件 `plugins` | 多出的工具、只读资料、提示词片段 | `POST /api/projects/{id}/plugins` | Agent 的下一轮 |
+| 角色 `roles` | 资料可见范围、插件设置按角色引用 | `PUT /api/projects/{id}/roles` | 立刻 |
+| 参与者 | 谁能在这个项目里开会话 | 邀请 + 接受；`DELETE …/participants/{user_id}` | 立刻：被移出的人的会话变只读 |
+
+### 3.3 Agent（Agent 的所有者配，对它参与的每个会话生效）
+
+| 配置 | 对会话的影响 | 怎么设 | 什么时候生效 |
+|---|---|---|---|
+| 设定 `description`、能力 `capabilities` | 它怎么说话、擅长什么（写进每一轮的提示词） | `PATCH /api/agents/{agent_id}` | 它的下一轮 |
+| 权限 `authority` | 它能做什么：委托、联网、执行命令、用连接器等 | 同上 | 它的下一轮 |
+| 模型 `model_preset` | 用哪个预置模型（`null` = 默认） | 同上；可选项见 `GET /api/models` | 它的下一轮 |
+| 每轮超时 `timeout_s` | 一轮最多跑多久，超了这一轮失败（会话 `blocked`） | 同上 | 它的下一轮 |
+| 委托上限 `max_delegations` | 每次被 @ 最多委托几次 | 同上 | 它的下一轮 |
+| 运行位置 `device_runtime`、`harness` | 在云侧还是用户电脑上跑；端侧设备不在线时它这一轮跑不了 | 同上 | 它的下一轮 |
+
+别人的 Agent 只有它的所有者能改。终端用户要不同的行为，换一个默认成员，或让主持人放一个合适的 Agent 进项目。
+
+### 3.4 用户自己（会话主人配）
+
+| 配置 | 对会话的影响 | 在哪配 |
+|---|---|---|
+| 自己授权的连接器 | 公共 Agent 在服务面只用**调用方自己**授权过的连接器 | Matrix 网页的“连接器”页 |
+| 连接器在共享项目里的授权 | 自己的 Agent 在有别人的项目里用到自己的连接器时：用到时问（默认）/ 这个项目里都可以 / 不行 | 项目页的连接器面板 |
+| 提问 | Agent 反问时交给谁：项目会话里就是会话主人 | 不用配 |
+
+### 3.5 部署方（Matrix 的部署方配，业务系统改不了）
+
+| 配置 | 影响 |
+|---|---|
+| 附件上限（单个 20 MB）、存储配额 | 超了上传返回 413 / 409 |
+| 提问等回答的时长（默认 60 分钟） | 超时问题作废，Agent 拿到“没有得到回答” |
+| 预置模型目录（`models.json`） | Agent 能选哪些模型 |
+| 云端连接器目录、外部文件来源、外部平台目录 | Agent 能接哪些外部服务、取哪些外部文件、哪些平台的 Agent 能进项目 |
+| 共享密钥 / 登录驱动（`login.json`） | 业务系统怎么替用户调 |
+
+## 四、场景时序
 
 图里的“业务系统”是替用户调接口的后端；“Matrix”是 Matrix 服务；“Agent”是在 Matrix 里运行的 Agent。所有请求都带第一节的请求头。
 
-### 3.1 建会话
+### 4.1 建会话
 
 前提：主持人建好项目、设好默认 Agent（[integration-project-sessions.md](integration-project-sessions.md) 场景一）。
 每个终端用户第一次用时，要先成为项目的参与者，再开自己的会话。
@@ -224,7 +295,7 @@ sequenceDiagram
 - 第 1–6 步每个用户只做一次；已经是参与者的跳过（邀请已在项目里的人返回 409）。
 - 同一个用户在项目里已有一个**还没发过消息**、默认成员相同、没归档的会话时，第 7 步返回那一个，不新建。
 
-### 3.2 提问并等回答
+### 4.2 提问并等回答
 
 ```mermaid
 sequenceDiagram
@@ -250,7 +321,7 @@ sequenceDiagram
 - Agent 还在答上一条时再发，新消息排在后面，这一轮做完接着答，不会丢。
 - 不想维持长连接：每隔一两秒 `GET /api/conversations/{conv_id}`，直到 `status` 回到 `idle`。
 
-### 3.3 带文件提问，Agent 回文件
+### 4.3 带文件提问，Agent 回文件
 
 ```mermaid
 sequenceDiagram
@@ -276,7 +347,7 @@ sequenceDiagram
 - 只认这个会话上传过的 `sha`：别的会话的附件要重新上传到这个会话。
 - Agent 发回来的文件附在它那条回答上，下载接口和人传的一样。
 
-### 3.4 Agent 反问
+### 4.4 Agent 反问
 
 Agent 拿不准时停下来问（`ask_user_question`），这一轮一直占着，等到有回答才继续。
 
@@ -311,7 +382,7 @@ sequenceDiagram
 - 不想回答：`POST /api/questions/{question_id} {decline: true}`，Agent 拿到“没有得到回答”，自己决定怎么继续。60 分钟没人答也作废。
 - 委托里的执行方提问，先问委托方 Agent，委托方决定不了才转给人，转过来的提问同样出现在这个会话里。
 
-### 3.5 Agent 委托给项目里的别的成员
+### 4.5 Agent 委托给项目里的别的成员
 
 ```mermaid
 sequenceDiagram
@@ -340,7 +411,7 @@ sequenceDiagram
 - 一个问题可能收到几条回答：以 `idle` 为准，不要收到第一条 `message.added` 就当做完。
 - 委托的详情、结果、执行方的过程只给委托两端的所有者；会话主人看得到“交给了谁”和 `waiting`。
 
-### 3.6 打断与续接
+### 4.6 打断与续接
 
 ```mermaid
 sequenceDiagram
@@ -362,7 +433,7 @@ sequenceDiagram
 - 终止、续接只有 Agent 的所有者能做；公共 Agent 由这一轮的调用方做。默认 Agent 是主持人的 Agent 时，读者停不了它，要业务系统替主持人调。
 - 一轮失败（出错、超时）后也停在那里（会话对象 `blocked: true`），用 `resume` 续接。
 
-### 3.7 断线重连与对齐
+### 4.7 断线重连与对齐
 
 ```mermaid
 sequenceDiagram
@@ -383,7 +454,7 @@ sequenceDiagram
 - 手里的序号比服务端当前的还大（服务重启过），服务端会从头补发；以会话详情对一次，用它的 `seq` 接着收。
 - 浏览器的 `EventSource` 在服务端关流后会自动重连：用 `until=idle` 时，收到 `idle` 就调 `close()`。
 
-### 3.8 归档与删除
+### 4.8 归档与删除
 
 ```mermaid
 sequenceDiagram
@@ -401,26 +472,26 @@ sequenceDiagram
 - 有 Agent 在跑或还有进行中的委托时不能归档（409）。
 - 只能删除已归档的会话；恢复用 `PATCH {archived: false}`。
 
-## 四、接口详述
+## 五、接口详述
 
 | 接口 | 用途 |
 |---|---|
-| [`POST /api/projects/{project_id}/sessions`](#41-post-apiprojectsproject_idsessions开会话) | 开会话 |
-| [`GET /api/projects/{project_id}/sessions`](#42-get-apiprojectsproject_idsessions我在这个项目里的会话) | 我在这个项目里的会话 |
-| [`PATCH /api/sessions/{conv_id}`](#43-patch-apisessionsconv_id改名归档换默认回答成员) | 改名、归档、换默认回答成员 |
-| [`GET /api/conversations/{conv_id}`](#44-get-apiconversationsconv_id会话详情) | 会话详情 |
-| [`DELETE /api/conversations/{conv_id}`](#45-delete-apiconversationsconv_id删除会话) | 删除会话 |
-| [`POST /api/conversations/{conv_id}/messages`](#46-post-apiconversationsconv_idmessages发消息) | 发消息 |
-| [`POST /api/conversations/{conv_id}/attachments`](#47-post-apiconversationsconv_idattachments上传附件) | 上传附件 |
-| [`GET /api/conversations/{conv_id}/attachments/{sha}`](#48-get-apiconversationsconv_idattachmentssha下载附件) | 下载附件 |
-| [`POST /api/questions/{question_id}`](#49-post-apiquestionsquestion_id回答-agent-的提问) | 回答 Agent 的提问 |
-| [`POST /api/conversations/{conv_id}/seats/{agent_id}/stop`](#410-post-apiconversationsconv_idseatsagent_idstop终止这一轮) | 终止这一轮 |
-| [`POST /api/conversations/{conv_id}/resume`](#411-post-apiconversationsconv_idresume续接) | 续接 |
-| [`GET /api/events`](#412-get-apievents订阅事件) | 订阅事件 |
+| [`POST /api/projects/{project_id}/sessions`](#51-post-apiprojectsproject_idsessions开会话) | 开会话 |
+| [`GET /api/projects/{project_id}/sessions`](#52-get-apiprojectsproject_idsessions我在这个项目里的会话) | 我在这个项目里的会话 |
+| [`PATCH /api/sessions/{conv_id}`](#53-patch-apisessionsconv_id改名归档换默认回答成员) | 改名、归档、换默认回答成员 |
+| [`GET /api/conversations/{conv_id}`](#54-get-apiconversationsconv_id会话详情) | 会话详情 |
+| [`DELETE /api/conversations/{conv_id}`](#55-delete-apiconversationsconv_id删除会话) | 删除会话 |
+| [`POST /api/conversations/{conv_id}/messages`](#56-post-apiconversationsconv_idmessages发消息) | 发消息 |
+| [`POST /api/conversations/{conv_id}/attachments`](#57-post-apiconversationsconv_idattachments上传附件) | 上传附件 |
+| [`GET /api/conversations/{conv_id}/attachments/{sha}`](#58-get-apiconversationsconv_idattachmentssha下载附件) | 下载附件 |
+| [`POST /api/questions/{question_id}`](#59-post-apiquestionsquestion_id回答-agent-的提问) | 回答 Agent 的提问 |
+| [`POST /api/conversations/{conv_id}/seats/{agent_id}/stop`](#510-post-apiconversationsconv_idseatsagent_idstop终止这一轮) | 终止这一轮 |
+| [`POST /api/conversations/{conv_id}/resume`](#511-post-apiconversationsconv_idresume续接) | 续接 |
+| [`GET /api/events`](#512-get-apievents订阅事件) | 订阅事件 |
 
 每个接口都可能返回 401（没认出是谁）、404（路径里的 id 不存在或这个用户看不到）、422（字段不对），下面只列各自特有的错误。
 
-### 4.1 `POST /api/projects/{project_id}/sessions`：开会话
+### 5.1 `POST /api/projects/{project_id}/sessions`：开会话
 
 **权限**：项目的主持人或参与者。
 
@@ -452,7 +523,7 @@ curl -X POST $MATRIX/api/projects/prj-2ed74cc5/sessions $AUTH -H "Content-Type: 
 | 409 | `… 不是项目「…」的成员` | `agent` 不在项目里 |
 | 409 | `只能把你现在的助理带进项目` | `join` 给的不是这个用户的助理 |
 
-### 4.2 `GET /api/projects/{project_id}/sessions`：我在这个项目里的会话
+### 5.2 `GET /api/projects/{project_id}/sessions`：我在这个项目里的会话
 
 **权限**：项目的主持人或参与者；只返回**这个用户自己的**会话。
 
@@ -472,7 +543,7 @@ curl $MATRIX/api/projects/prj-2ed74cc5/sessions $AUTH
 
 **错误**：只有通用错误。
 
-### 4.3 `PATCH /api/sessions/{conv_id}`：改名、归档、换默认回答成员
+### 5.3 `PATCH /api/sessions/{conv_id}`：改名、归档、换默认回答成员
 
 **权限**：会话主人。
 
@@ -504,7 +575,7 @@ curl -X PATCH $MATRIX/api/sessions/conv-fdfe42ba $AUTH -H "Content-Type: applica
 | 409 | `会话进行中或还有进行中的委托，不能归档` | 有 Agent 在跑，或委托没回来 |
 | 409 | `你已不在这个项目里，会话只读` | 已退出 / 被移出项目的人恢复会话、换默认成员 |
 
-### 4.4 `GET /api/conversations/{conv_id}`：会话详情
+### 5.4 `GET /api/conversations/{conv_id}`：会话详情
 
 **权限**：会话主人（被 @ 进来的别人的 Agent 的所有者看不到整个会话）。
 
@@ -535,7 +606,7 @@ curl $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 
 **错误**：只有通用错误。
 
-### 4.5 `DELETE /api/conversations/{conv_id}`：删除会话
+### 5.5 `DELETE /api/conversations/{conv_id}`：删除会话
 
 **权限**：会话主人；只能删**已归档**的。
 
@@ -553,7 +624,7 @@ curl -X DELETE $MATRIX/api/conversations/conv-fdfe42ba $AUTH
 |---|---|---|
 | 409 | `群聊随项目存在、私聊随 Agent 存在，不能删除；可以清空聊天记录` | 会话还没归档（先 `PATCH {archived: true}`） |
 
-### 4.6 `POST /api/conversations/{conv_id}/messages`：发消息
+### 5.6 `POST /api/conversations/{conv_id}/messages`：发消息
 
 **权限**：会话主人；会话没归档，他还在项目里。
 
@@ -602,7 +673,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/messages $AUTH -H "Content-
 | 409 | `附件 … 不存在：先上传到这个对话` | `attachments` 里的 `sha` 没在这个会话上传过 |
 | 422 | | `text` 超过 8000、`mentions` 超过 20、`attachments` 超过 10 |
 
-### 4.7 `POST /api/conversations/{conv_id}/attachments`：上传附件
+### 5.7 `POST /api/conversations/{conv_id}/attachments`：上传附件
 
 **权限**：会话主人；会话没归档。
 
@@ -636,7 +707,7 @@ curl -X POST "$MATRIX/api/conversations/conv-fdfe42ba/attachments?name=invoice.p
 | 409 | `这个对话已归档，只读` | |
 | 409 | `全站存储已满（…）：请管理员清理或调高上限`，或用户自己的配额满了 | 超出存储配额 |
 
-### 4.8 `GET /api/conversations/{conv_id}/attachments/{sha}`：下载附件
+### 5.8 `GET /api/conversations/{conv_id}/attachments/{sha}`：下载附件
 
 **权限**：会话主人。人传的、Agent 发回来的都从这里取（`sha` 来自消息的 `attachments`）。
 
@@ -650,7 +721,7 @@ curl -o 报销单.xlsx $MATRIX/api/conversations/conv-fdfe42ba/attachments/9b1e�
 
 **错误**：404（这个会话里没有这个附件）。
 
-### 4.9 `POST /api/questions/{question_id}`：回答 Agent 的提问
+### 5.9 `POST /api/questions/{question_id}`：回答 Agent 的提问
 
 **权限**：提问交给的那个人（提问对象的 `target_user_id`）；别人是 404。
 
@@ -691,7 +762,7 @@ curl -X POST $MATRIX/api/questions/q-3a91 $AUTH -H "Content-Type: application/js
 | 409 | `这个问题已经回答过了` | |
 | 409 | `这个问题已经作废了` | 超时、那一轮已结束、已选不回答 |
 
-### 4.10 `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`：终止这一轮
+### 5.10 `POST /api/conversations/{conv_id}/seats/{agent_id}/stop`：终止这一轮
 
 **权限**：这个 Agent 的所有者；公共 Agent 是这一轮的调用方。会话主人停不了别人的 Agent（详情的 `stoppable` 列出他能停的）。
 
@@ -710,7 +781,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/seats/agent-b5b043fe/stop $
 | 409 | `只有这个 Agent 的所有者能终止它的运行` | |
 | 409 | `这一轮已经结束，没有在运行` | 它这时没在跑 |
 
-### 4.11 `POST /api/conversations/{conv_id}/resume`：续接
+### 5.11 `POST /api/conversations/{conv_id}/resume`：续接
 
 一轮失败或被终止后，同一个会话接着做；已完成的委托与知识都还在。
 
@@ -740,7 +811,7 @@ curl -X POST $MATRIX/api/conversations/conv-fdfe42ba/resume $AUTH -H "Content-Ty
 |---|---|---|
 | 409 | `对话没有中断，不需要继续` | 没有失败的 Agent，或失败的不是这个用户能续接的 |
 
-### 4.12 `GET /api/events`：订阅事件
+### 5.12 `GET /api/events`：订阅事件
 
 **权限**：任何已认出的用户；只推这个用户看得到的事件。
 

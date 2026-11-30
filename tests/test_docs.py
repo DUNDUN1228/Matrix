@@ -46,10 +46,10 @@ CONV_DOC = DOC.parent / "conversation-api.md"
 
 
 def test_conversation_doc_endpoints_exist(tmp_path: Path):
-    """会话接口文档（docs/conversation-api.md）第四节的每个 `### 4.N `METHOD /路径`` 对应一条真的路由。"""
+    """会话接口文档（docs/conversation-api.md）第五节的每个 `### 5.N `METHOD /路径`` 对应一条真的路由。"""
     app = server.create_app(Network(ScriptedRuntime(lambda call: "ok"), tmp_path, seed=False))
     routes = {(m, r.path) for r in app.routes for m in getattr(r, "methods", None) or ()}
-    heads = re.findall(r"^### 4\.\d+ `(GET|POST|PATCH|PUT|DELETE) (/api/[^`]+)`", CONV_DOC.read_text(encoding="utf-8"), re.M)
+    heads = re.findall(r"^### 5\.\d+ `(GET|POST|PATCH|PUT|DELETE) (/api/[^`]+)`", CONV_DOC.read_text(encoding="utf-8"), re.M)
     assert len(heads) >= 12
     missing = [f"{m} {p}" for m, p in heads if (m, p) not in routes]
     assert not missing, f"文档里写了、代码里没有的接口：{missing}"
@@ -58,7 +58,7 @@ def test_conversation_doc_endpoints_exist(tmp_path: Path):
 def test_conversation_doc_request_fields_cover_the_models():
     """会话接口的请求体字段都在对应小节里写了（新加字段要同步改文档）。"""
     text = CONV_DOC.read_text(encoding="utf-8")
-    sections = {m.group(1): m.group(2) for m in re.finditer(r"^### 4\.\d+ `([A-Z]+ /api/[^`]+)`(.*?)(?=^### |^## |\Z)",
+    sections = {m.group(1): m.group(2) for m in re.finditer(r"^### 5\.\d+ `([A-Z]+ /api/[^`]+)`(.*?)(?=^### |^## |\Z)",
                                                              text, re.M | re.S)}
     cases = {
         "POST /api/projects/{project_id}/sessions": server.SessionIn,
