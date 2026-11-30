@@ -3,6 +3,7 @@
 给要把 Matrix 接进自己系统的后端开发者：怎么鉴权、哪些接口可以放心用、返回什么、出错怎么认。
 想直接照着接“建项目 + 项目会话”，看 [integration-project-sessions.md](integration-project-sessions.md)，那里是按步骤写的。
 会话相关接口的完整说明（场景时序图、每个接口的权限、请求与响应示例、错误码）在 [conversation-api.md](conversation-api.md)。
+看板、用户任务与委托（任务全览：人交给 Agent 的任务、委托树、各 Agent 的进展与工具调用）在 [task-tracking-api.md](task-tracking-api.md)。
 
 Matrix 没有单独的“开放接口”：业务系统调的就是网页自己用的 `/api/*`，**每次请求等同某个用户本人**，
 他在网页上能做什么、看到什么，接口就能做什么、看到什么（不变量 13）。所以没有应用、令牌、系统账号这些概念。
@@ -1020,7 +1021,7 @@ curl -N "$MATRIX/api/events?since=131" $AUTH
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `conversation_id` | string | 在哪个对话里下发的 |
-| `request` | object | `{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, task_ids, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}` |
+| `request` | object | 用户任务卡片：`{id, title, expected_outcome, status, summary, agent_id, requester_id, message_id, task_ids, delegations, project_id, revisions, feedback, created_at, delivered_at, finished_at, …}`；`task_ids` 只含这个用户看得到的委托。完整字段见 [task-tracking-api.md](task-tracking-api.md) 3.1 |
 
 ##### 项目与参与者
 

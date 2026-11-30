@@ -230,3 +230,26 @@ def test_board_review_clears_reopen_message(tmp_path):
     net.runtime.handler = lambda call: "ok"
     net.review_request(r.id, False, "再改", actor=requester)
     assert r.status == "in_progress" and r.reopened_by_message_id is None and r.feedback == "再改"
+
+
+def test_request_card_lists_only_visible_delegations(tmp_path):
+    """不变量 13：委托只给两端 Agent 的所有者。下发任务的人不是两端所有者时，看板卡片、任务详情、
+    request.updated 事件里都看不到挂的委托（id 也不给）；两端的所有者看得到。"""
+    net, chat, r, alice, requester, out = setup_request(tmp_path)
+    t = Task(id="task-hidden01", conversation_id=chat.id, project_id=r.project_id, delegator_id=r.agent_id,
+             delegatee_id=r.agent_id, parent_task_id=None, depth=1,
+             delegation=Delegation(mission="查资料", authority=[], constraints=[], expected_outcome="摘要"),
+             status=TaskStatus.RUNNING, owners=[alice])
+    with net._lock:
+        net.store.tasks[t.id] = t
+        r.task_ids = [*r.task_ids, t.id]
+    card = lambda u: next(c for c in net.board(u)["requests"] if c["id"] == r.id)  # noqa: E731
+    assert requester != alice
+    assert card(requester)["task_ids"] == [] and card(requester)["delegations"] == 0
+    assert net.request_detail(r.id, requester)["tasks"] == [] and net.request_detail(r.id, requester)["task_ids"] == []
+    assert t.id in card(alice)["task_ids"] and card(alice)["delegations"] == len(card(alice)["task_ids"])
+    seq = net.bus.last_seq
+    net._request_event(r)
+    ev = next(e for e in net.bus.since(seq) if e.type == "request.updated")
+    assert net.event_view(ev.type, ev.data, requester)["request"]["task_ids"] == []
+    assert t.id in net.event_view(ev.type, ev.data, alice)["request"]["task_ids"]

@@ -3,7 +3,7 @@
 给业务系统的后端开发者：围绕**项目会话**的全部接口，包括开会话、发消息、传文件、收回答、Agent 反问、打断与续接、归档。
 其余接口（用户、Agent、项目、参与者、设备）见 [api-for-business-systems.md](api-for-business-systems.md)；
 照步骤接入（建项目、定默认 Agent、邀请）见 [integration-project-sessions.md](integration-project-sessions.md)；
-从旧接口搬过来的对照见 [integration-api-mapping.md](integration-api-mapping.md)。
+从旧接口搬过来的对照见 [integration-api-mapping.md](integration-api-mapping.md)；看板、用户任务与委托树见 [task-tracking-api.md](task-tracking-api.md)。
 
 ## 一、公共约定
 
