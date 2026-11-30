@@ -195,16 +195,31 @@ id: 1043
 data: {"seq": 1043, "type": "message.added", "ts": 1795677861.02, "data": {...}}
 ```
 
-会话相关的事件：
-
-| `type` | `data` | 什么时候 |
+| 字段 | 类型 | 说明 |
 |---|---|---|
-| `message.added` | `conversation_id`、`message`（消息对象） | 会话里多了一条消息；`message.role == "agent"` 是回答 |
-| `conversation.updated` | `conversation`（会话对象） | 状态、标题、默认成员、归档变了。会话对象是**推送那一刻**的样子 |
-| `conversation.deleted` | `conversation_id` | 会话被删了 |
-| `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`step`（过程条目） | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` |
-| `question.updated` | `question`（提问对象） | 有问题等这个人回答，或问题已回答、作废 |
-| `task.created` / `task.updated` | `task` | 会话里发起的委托建了、换了状态（只给委托两端的所有者） |
+| `seq` | integer | 序号，全站递增；也是 SSE 的 `id:` 行 |
+| `type` | string | 事件类型 |
+| `ts` | number | 事件发生的时间 |
+| `data` | object | 随类型而定，已按这个用户过滤、裁剪 |
+
+会话相关的事件（全部事件的完整结构、谁收得到，见 [api-for-business-systems.md](api-for-business-systems.md) 的“事件参考”）：
+
+| `type` | `data` 字段 | 什么时候 | 谁收得到 |
+|---|---|---|---|
+| `message.added` | `conversation_id`、`message`（消息对象，已裁剪） | 会话里多了一条消息；`message.role == "agent"` 是回答 | 看得到这个会话、也看得到这条消息的人 |
+| `conversation.updated` | `conversation`（会话对象，**推送那一刻**的样子） | 状态、标题、默认成员、归档变了 | 看得到这个会话的人 |
+| `conversation.deleted` | `conversation_id` | 会话被删了 | 所有用户（只带 id） |
+| `run.progress` | `context`（`seat` / `task`）、`context_id`、`agent_id`、`conversation_id`、`step` | Agent 跑了一步；`context: seat` 时 `context_id` 是 `<conv_id>/<agent_id>` | 看得到过程的人（2.5） |
+| `question.updated` | `question`（提问对象） | 有问题等这个人回答，或问题已回答、作废 | 问题交给的人、提问 Agent 的所有者 |
+| `task.created` / `task.updated` | `task`（委托摘要） | 会话里发起的委托建了、换了状态 | 委托两端的所有者 |
+
+`run.progress` 的 `step` 比消息里的过程条目多一种：
+
+| `step.kind` | 字段 | 说明 |
+|---|---|---|
+| `text` | `text`、`ts` | 中途说的话 |
+| `tool` | `call_id`、`tool`、`brief`、`status: "running"`、`ts` | 开始调一个工具 |
+| `result` | `call_id`、`status`（`completed` / `failed`） | 那次调用结束：按 `call_id` 更新上一条 `tool` 的状态，没有工具输出。消息里的 `steps` 已经合并好，不会出现这一种 |
 
 ## 三、会话配置
 

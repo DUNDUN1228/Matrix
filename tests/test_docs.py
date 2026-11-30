@@ -72,3 +72,17 @@ def test_conversation_doc_request_fields_cover_the_models():
         missing = [f for f in model.model_fields if f"`{f}`" not in body]
         assert not missing, f"{head} 的文档没写这些请求字段：{missing}"
     assert "`selected`" in sections["POST /api/questions/{question_id}"]  # AnswerItemIn
+
+
+def test_every_event_type_is_documented():
+    """代码里发出的每种事件，都在 api-for-business-systems.md 的“事件参考”里写了结构（新加事件要同步改文档）。"""
+    src = Path(server.__file__).resolve().parent
+    code = "\n".join(p.read_text(encoding="utf-8") for p in [*src.glob("*.py"), *src.glob("im/*.py")])
+    types = set()
+    for m in re.finditer(r'bus\.emit\(\s*("[a-z_.]+"(?:\s+if\s+[^"]+?\s+else\s+"[a-z_.]+")?)', code):
+        types.update(re.findall(r'"([a-z_]+\.[a-z_]+)"', m.group(1)))
+    assert len(types) >= 45
+    text = DOC.read_text(encoding="utf-8")
+    ref = text[text.index("#### 事件参考"):]
+    missing = sorted(t for t in types if f"`{t}`" not in ref)
+    assert not missing, f"这些事件没写进事件参考：{missing}"
